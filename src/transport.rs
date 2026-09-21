@@ -105,61 +105,84 @@ impl Buf {
     }
 }
 
+/// The address this client bound, removed when the connection goes.
+///
+/// Only the filesystem fallback leaves anything behind; an abstract address
+/// goes with the socket. Deliberately no `DETACH` here: blocking I/O in
+/// `Drop` is a trap, and closing the socket ends the daemon's registration
+/// anyway.
+#[derive(Debug)]
+pub(crate) struct ClientAddress(Option<PathBuf>);
+
+impl Drop for ClientAddress {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            if let Err(error) = std::fs::remove_file(path) {
+                log::warn!("Could not unlink {}: {error}", path.display());
+            }
+        }
+    }
+}
+
+/// Bind our own socket and connect it to the daemon's.
+///
+/// Linux's abstract namespace avoids the client-address problem rather than
+/// managing it: the address lives outside the filesystem, needs no writable
+/// directory, and disappears with the socket even if the process is killed
+/// outright. A filesystem path is the fallback, and then the address is a real
+/// file that a `SIGKILL`ed process leaves behind.
+///
+/// Returns a blocking `std` socket. Both drivers start here - the async one
+/// makes it non-blocking and hands it to its runtime - so the namespace
+/// handling is written once.
+pub(crate) fn open_socket(path: &Path, client_dir: &Path) -> Result<(UnixDatagram, ClientAddress)> {
+    let name = format!("ctrl_iface_{}-{}", std::process::id(), next_counter());
+    let (socket, bound) = bind(&name, client_dir).map_err(|source| Error::Connect {
+        path: path.to_owned(),
+        source,
+    })?;
+    let address = ClientAddress(bound);
+
+    connect(&socket, path).map_err(|source| Error::Connect {
+        path: path.to_owned(),
+        source,
+    })?;
+
+    log::debug!(
+        "Opened {} as {}",
+        path.display(),
+        address
+            .0
+            .as_deref()
+            .map_or_else(|| format!("@{name}"), |p| p.display().to_string())
+    );
+    Ok((socket, address))
+}
+
 /// A datagram connection to one control socket.
 #[derive(Debug)]
 pub struct Transport {
     socket: UnixDatagram,
     path: PathBuf,
-    /// The filesystem address we bound, where the abstract namespace was not
-    /// available. `None` means there is nothing to unlink.
-    bound: Option<PathBuf>,
+    /// Held only so the bound address is removed when the connection goes.
+    _address: ClientAddress,
     timeout: Duration,
 }
 
 impl Transport {
-    /// Bind our own socket and connect it to the daemon's.
-    ///
-    /// Linux's abstract namespace avoids the client-address problem rather
-    /// than managing it: the address lives outside the filesystem, needs no
-    /// writable directory, and disappears with the socket even if the process
-    /// is killed outright. A filesystem path is the fallback, and then the
-    /// address is a real file that a `SIGKILL`ed process leaves behind.
+    /// Connect to a control socket.
     pub fn open(path: &Path, client_dir: &Path, timeout: Duration) -> Result<Self> {
-        let name = format!("ctrl_iface_{}-{}", std::process::id(), next_counter());
-        let (socket, bound) = bind(&name, client_dir).map_err(|source| Error::Connect {
-            path: path.to_owned(),
-            source,
-        })?;
-
-        let connect = connect(&socket, path);
-        if let Err(source) = connect {
-            if let Some(leftover) = &bound {
-                let _ = std::fs::remove_file(leftover);
-            }
-            return Err(Error::Connect {
-                path: path.to_owned(),
-                source,
-            });
-        }
-
+        let (socket, address) = open_socket(path, client_dir)?;
         socket
             .set_read_timeout(Some(timeout))
             .map_err(|source| Error::Connect {
                 path: path.to_owned(),
                 source,
             })?;
-
-        log::debug!(
-            "Opened {} as {}",
-            path.display(),
-            bound
-                .as_deref()
-                .map_or_else(|| format!("@{name}"), |p| p.display().to_string())
-        );
         Ok(Transport {
             socket,
             path: path.to_owned(),
-            bound,
+            _address: address,
             timeout,
         })
     }
@@ -212,20 +235,6 @@ impl AsFd for Transport {
     }
 }
 
-impl Drop for Transport {
-    fn drop(&mut self) {
-        // Only the filesystem fallback leaves anything behind; an abstract
-        // address goes with the socket. Deliberately no DETACH here: blocking
-        // I/O in Drop is a trap, and closing the socket ends the daemon's
-        // registration anyway.
-        if let Some(path) = &self.bound {
-            if let Err(error) = std::fs::remove_file(path) {
-                log::warn!("Could not unlink {}: {error}", path.display());
-            }
-        }
-    }
-}
-
 fn next_counter() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -233,7 +242,7 @@ fn next_counter() -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
+pub(crate) fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::SocketAddr;
 
@@ -249,7 +258,7 @@ fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathB
 }
 
 #[cfg(not(target_os = "linux"))]
-fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
+pub(crate) fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
     bind_file(name, client_dir)
 }
 
@@ -261,7 +270,7 @@ fn bind_file(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<
     Ok((socket, Some(path)))
 }
 
-fn connect(socket: &UnixDatagram, path: &Path) -> io::Result<()> {
+pub(crate) fn connect(socket: &UnixDatagram, path: &Path) -> io::Result<()> {
     // "@abstract:name" addresses the abstract namespace, the spelling
     // wpa_ctrl.c uses; anything else is a filesystem path
     #[cfg(target_os = "linux")]

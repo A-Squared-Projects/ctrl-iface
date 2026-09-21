@@ -59,6 +59,25 @@ reply is never interleaved with an event — though one connection works too,
 since an event arriving mid-command is set aside rather than mistaken for the
 reply.
 
+## Async
+
+The `async` feature adds `AsyncClient`, a tokio driver over the same commands,
+parsers and walk rules:
+
+```toml
+ctrl-iface = { version = "0.1", features = ["async"] }
+```
+
+```rust
+let mut wpa = AsyncClient::open("wlan0")?;
+let status = wpa.status(&mut buf).await?;
+```
+
+It is off by default: tokio is by far the largest thing in the dependency
+tree, and a blocking caller should not pay for it. Waiting for an event is
+cancel-safe — a datagram arrives whole or not at all — while a request is not,
+since the command has already gone out.
+
 ## Design
 
 The library never retries and never decides policy: what to do when the daemon

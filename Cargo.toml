@@ -15,6 +15,19 @@ thiserror = "2"
 log = "0.4"
 bitflags = "2"
 hex = "0.4"
+tokio = { version = "1", features = ["net", "time"], optional = true }
+
+[features]
+default = []
+# The tokio driver. Off by default: it is by far the largest thing in the
+# tree, and a blocking caller should not pay for it.
+async = ["dep:tokio"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "time", "rt", "macros"] }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints.rust]
 unsafe_code = "forbid"

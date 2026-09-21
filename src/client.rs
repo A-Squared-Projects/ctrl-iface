@@ -1,46 +1,18 @@
-//! The connection and the commands.
+//! The blocking driver: a connection, and the commands run over it.
 
+use crate::command::{BssCursor, Command, GetBss, GetScanResults, GetStatus, Ok_, Ping, Raw};
+use crate::command::{Reply, ScanResults};
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event};
-use crate::reply::{Bss, BssMask, ScanResult, Status, Vars};
+use crate::reply::{Bss, BssMask, Status};
 use crate::transport::{
     interface_path, Buf, Transport, DEFAULT_CLIENT_DIR, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-/// Replies that mean "did as asked" and "would not".
-pub const REPLY_OK: &str = "OK";
-/// A refusal. `FAIL-BUSY` and friends share the prefix.
-pub const REPLY_FAIL: &str = "FAIL";
-/// The answer to `PING`.
-pub const REPLY_PONG: &str = "PONG";
-/// The daemon does not know this command.
-pub const REPLY_UNKNOWN: &str = "UNKNOWN COMMAND";
-
-/// A reply, still in the caller's buffer.
-#[derive(Debug, Clone, Copy)]
-pub struct Reply<'a>(&'a str);
-
-impl<'a> Reply<'a> {
-    /// The reply text, exactly as it arrived bar a trailing newline.
-    pub fn as_str(&self) -> &'a str {
-        self.0
-    }
-
-    /// True where the daemon answered `OK`.
-    pub fn is_ok(&self) -> bool {
-        self.0.trim() == REPLY_OK
-    }
-
-    /// Read the reply as a `variable=value` block.
-    pub fn vars(&self) -> Vars<'a> {
-        Vars::new(self.0)
-    }
-}
 
 /// How to reach a control socket.
 #[derive(Debug, Clone)]
@@ -91,12 +63,34 @@ impl Builder {
         self
     }
 
-    /// Connect to an interface's socket.
-    pub fn open(mut self, ifname: &str) -> Result<Client> {
-        let path = match self.path.take() {
+    /// The socket this builder resolves to.
+    pub(crate) fn resolve(&mut self, ifname: &str) -> PathBuf {
+        match self.path.take() {
             Some(path) => path,
             None => interface_path(ifname, &self.ctrl_dir.to_string_lossy()),
-        };
+        }
+    }
+
+    /// Connect to an interface's socket, driven by tokio.
+    ///
+    /// Not itself `async` - binding and connecting a datagram socket do not
+    /// block - but it must be called from inside a runtime, since the socket
+    /// is registered with the reactor here.
+    #[cfg(feature = "async")]
+    pub fn open_async(mut self, ifname: &str) -> Result<crate::asynchronous::AsyncClient> {
+        let path = self.resolve(ifname);
+        self.open_path_async(&path)
+    }
+
+    /// Connect to a socket by path, driven by tokio.
+    #[cfg(feature = "async")]
+    pub fn open_path_async(self, path: &Path) -> Result<crate::asynchronous::AsyncClient> {
+        crate::asynchronous::AsyncClient::from_parts(path, &self.client_dir, self.timeout)
+    }
+
+    /// Connect to an interface's socket.
+    pub fn open(mut self, ifname: &str) -> Result<Client> {
+        let path = self.resolve(ifname);
         self.open_path(&path)
     }
 
@@ -112,10 +106,10 @@ impl Builder {
 /// A connection to one control socket.
 ///
 /// Not shareable between callers: every call takes `&mut self`, because a
-/// datagram socket carrying one command at a time cannot serve two.
-/// Use two connections where commands and unsolicited events are both wanted -
-/// it is what the interface documentation recommends, and it keeps a command's
-/// reply from being interleaved with events.
+/// datagram socket carrying one command at a time cannot serve two. Use two
+/// connections where commands and unsolicited events are both wanted - it is
+/// what the interface documentation recommends, and it keeps a command's reply
+/// from being interleaved with events.
 #[derive(Debug)]
 pub struct Client {
     transport: Transport,
@@ -138,19 +132,24 @@ impl Client {
         self.transport.path()
     }
 
-    /// Send a command and return its reply verbatim.
+    /// Run one command.
     ///
-    /// Unsolicited events arriving while we wait are discarded here, and kept
-    /// for [`Attached::next_event`] on an attached connection.
+    /// The whole typed surface is this method plus a [`Command`]; the methods
+    /// below are its shorthand.
+    pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
+        let text = command.to_command();
+        let len = self.exchange(&text, buf, None)?;
+        command.parse(buf.finish(len).trim_end_matches('\n'))
+    }
+
+    /// Send a command and return its reply verbatim.
     pub fn request<'b>(&mut self, command: &str, buf: &'b mut Buf) -> Result<Reply<'b>> {
-        let len = self.exchange(command, buf, None)?;
-        Ok(Reply(buf.finish(len).trim_end_matches('\n')))
+        self.send(Raw(command), buf)
     }
 
     /// Send a command that answers `OK` or `FAIL`.
     pub fn command(&mut self, command: &str, buf: &mut Buf) -> Result<()> {
-        let reply = self.request(command, buf)?;
-        classify(command, reply)
+        self.send(Ok_(command.to_owned()), buf)
     }
 
     /// Send a command that answers `OK` or `FAIL`, where a refusal is an
@@ -161,27 +160,19 @@ impl Client {
     pub fn try_command(&mut self, command: &str, buf: &mut Buf) -> Result<bool> {
         match self.command(command, buf) {
             Ok(()) => Ok(true),
-            Err(Error::Refused { .. }) | Err(Error::UnknownCommand { .. }) => Ok(false),
+            Err(Error::Refused { .. } | Error::UnknownCommand { .. }) => Ok(false),
             Err(other) => Err(other),
         }
     }
 
     /// Check the daemon is answering.
     pub fn ping(&mut self, buf: &mut Buf) -> Result<bool> {
-        Ok(self.request("PING", buf)?.as_str().trim() == REPLY_PONG)
+        self.send(Ping, buf)
     }
 
     /// The `STATUS` reply.
     pub fn status<'b>(&mut self, buf: &'b mut Buf) -> Result<Status<'b>> {
-        Ok(Status(self.request("STATUS", buf)?.vars()))
-    }
-
-    /// The latest scan results.
-    ///
-    /// Answered in one datagram, so a long list is cut short with no sign the
-    /// rest exist - use [`Client::bss_walk`] where completeness matters.
-    pub fn scan_results<'b>(&mut self, buf: &'b mut Buf) -> Result<ScanResults<'b>> {
-        Ok(ScanResults(self.request("SCAN_RESULTS", buf)?.as_str()))
+        self.send(GetStatus::default(), buf)
     }
 
     /// Ask the daemon to scan.
@@ -189,22 +180,22 @@ impl Client {
         self.command("SCAN", buf)
     }
 
-    /// Detailed results for one BSS.
+    /// The latest scan results.
     ///
-    /// The documented selectors are a BSSID and an index into the scan
-    /// results; the daemon also takes `ID-<id>`, `FIRST`, `LAST`, `NEXT-<id>`,
-    /// `CURRENT` and `p2p_dev_addr=<addr>`.
+    /// Answered in one datagram, so a long list is cut short with no sign the
+    /// rest exist - use [`Client::bss_walk`] where completeness matters.
+    pub fn scan_results<'b>(&mut self, buf: &'b mut Buf) -> Result<ScanResults<'b>> {
+        self.send(GetScanResults, buf)
+    }
+
+    /// Detailed results for one BSS.
     pub fn bss<'b>(
         &mut self,
         selector: &str,
         mask: Option<BssMask>,
         buf: &'b mut Buf,
     ) -> Result<Bss<'b>> {
-        let command = match mask {
-            Some(mask) => format!("BSS {selector} MASK={:#x}", mask.bits()),
-            None => format!("BSS {selector}"),
-        };
-        Ok(Bss(self.request(&command, buf)?.vars()))
+        self.send(GetBss { selector, mask }, buf)
     }
 
     /// Every BSS the daemon holds, in full - the iteration `wpa_cli all_bss`
@@ -216,21 +207,17 @@ impl Client {
     /// gives each BSS a datagram of its own, and holds the place properly
     /// where an index would slip when the table changes underneath.
     pub fn bss_walk(&mut self, mask: Option<BssMask>) -> BssWalk<'_> {
-        // ID is added when missing, since the walk is keyed on it
-        let mask = mask.map(|mask| mask | BssMask::ID);
         BssWalk {
             client: self,
-            mask,
-            selector: String::from("FIRST"),
-            seen: HashSet::new(),
+            cursor: BssCursor::new(mask),
         }
     }
 
     /// Ask to receive unsolicited event messages on this connection.
     ///
-    /// Consumes the client, because an attached connection answers differently:
-    /// events now interleave with replies. On failure the client comes back
-    /// unchanged, rather than being lost with the error.
+    /// Consumes the client, because an attached connection answers
+    /// differently: events now interleave with replies. On failure the client
+    /// comes back unchanged, rather than being lost with the error.
     // The error is large because it carries the whole connection back, which
     // is the point: losing the client on a refused ATTACH would be worse than
     // a wide Result.
@@ -304,40 +291,11 @@ impl Client {
 }
 
 impl AsFd for Client {
+    /// The control socket, for driving events from an event loop instead of
+    /// polling. Register it for read and drain while datagrams keep arriving:
+    /// one readable socket can hold more than one.
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.transport.as_fd()
-    }
-}
-
-fn classify(command: &str, reply: Reply<'_>) -> Result<()> {
-    let text = reply.as_str().trim();
-    if text == REPLY_OK {
-        Ok(())
-    } else if text.starts_with(REPLY_UNKNOWN) {
-        Err(Error::UnknownCommand {
-            command: command.to_owned(),
-        })
-    } else {
-        Err(Error::Refused {
-            command: command.to_owned(),
-            reply: text.to_owned(),
-        })
-    }
-}
-
-/// The rows of a `SCAN_RESULTS` reply.
-#[derive(Debug, Clone, Copy)]
-pub struct ScanResults<'a>(&'a str);
-
-impl<'a> ScanResults<'a> {
-    /// One [`ScanResult`] per row. Unparsable rows are skipped.
-    pub fn iter(&self) -> impl Iterator<Item = ScanResult<'a>> {
-        ScanResult::parse(self.0)
-    }
-
-    /// The reply text, exactly as it arrived.
-    pub fn as_str(&self) -> &'a str {
-        self.0
     }
 }
 
@@ -349,32 +307,15 @@ impl<'a> ScanResults<'a> {
 #[derive(Debug)]
 pub struct BssWalk<'c> {
     client: &'c mut Client,
-    mask: Option<BssMask>,
-    selector: String,
-    seen: HashSet<u32>,
+    cursor: BssCursor,
 }
 
 impl BssWalk<'_> {
     /// The next BSS, or `None` at the end of the table.
-    ///
-    /// What an expiry mid-walk costs is the tail: `NEXT-<id>` on an id that has
-    /// just been dropped answers empty, indistinguishable from the end.
     #[allow(clippy::should_implement_trait)]
     pub fn next<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Bss<'b>>> {
-        let bss = self.client.bss(&self.selector, self.mask, buf)?;
-        if bss.is_empty() {
-            return Ok(None);
-        }
-        // An id seen twice would walk forever; a daemon answering NEXT with
-        // the same BSS is broken, but looping on it is worse
-        let Some(id) = bss.id()? else {
-            return Ok(None);
-        };
-        if !self.seen.insert(id) {
-            return Ok(None);
-        }
-        self.selector = format!("NEXT-{id}");
-        Ok(Some(bss))
+        let bss = self.client.send(self.cursor.command(), buf)?;
+        Ok(self.cursor.advance(&bss)?.then_some(bss))
     }
 }
 
@@ -435,12 +376,16 @@ impl Attached {
         &mut self.client
     }
 
-    /// Send a command, setting aside any event that arrives while waiting.
+    /// Run one command, setting aside any event that arrives while waiting.
+    pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
+        let text = command.to_command();
+        let len = self.client.exchange(&text, buf, Some(&mut self.pending))?;
+        command.parse(buf.finish(len).trim_end_matches('\n'))
+    }
+
+    /// Send a command and return its reply verbatim.
     pub fn request<'b>(&mut self, command: &str, buf: &'b mut Buf) -> Result<Reply<'b>> {
-        let len = self
-            .client
-            .exchange(command, buf, Some(&mut self.pending))?;
-        Ok(Reply(buf.finish(len).trim_end_matches('\n')))
+        self.send(Raw(command), buf)
     }
 
     /// True if an event is already waiting.

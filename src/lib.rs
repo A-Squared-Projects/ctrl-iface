@@ -39,6 +39,27 @@
 //! # Ok::<(), ctrl_iface::Error>(())
 //! ```
 //!
+//! # Async
+//!
+//! The `async` feature adds [`AsyncClient`], a tokio driver over the same
+//! commands, parsers and walk rules - this crate holds a socket and a loop,
+//! and the protocol handling is shared rather than written twice.
+//!
+//! ```no_run
+//! # #[cfg(feature = "async")]
+//! # async fn example() -> Result<(), ctrl_iface::Error> {
+//! use ctrl_iface::{AsyncClient, Buf};
+//!
+//! let mut buf = Buf::new();
+//! let mut wpa = AsyncClient::open("wlan0")?;
+//! println!("{:?}", wpa.status(&mut buf).await?.wpa_state());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! It is off by default: tokio is by far the largest thing in the dependency
+//! tree, and a blocking caller should not pay for it.
+//!
 //! # Design
 //!
 //! The library never retries and never decides policy - what to do when the
@@ -49,14 +70,21 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "async")]
+pub mod asynchronous;
 pub mod client;
+pub mod command;
 pub mod error;
 pub mod event;
 pub mod reply;
 pub mod ssid;
 pub mod transport;
 
-pub use client::{AttachError, Attached, BssWalk, Client, Reply, ScanResults};
+pub use client::{AttachError, Attached, BssWalk, Builder, Client};
+pub use command::{Command, Reply, ScanResults};
+
+#[cfg(feature = "async")]
+pub use asynchronous::{AsyncAttachError, AsyncAttached, AsyncBssWalk, AsyncClient};
 pub use error::{Error, ParseError, Result};
 pub use event::{Disconnected, Event, Priority, SsidTempDisabled, View};
 pub use reply::{Bss, BssMask, ScanResult, Status, Vars};
