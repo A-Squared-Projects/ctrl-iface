@@ -226,6 +226,31 @@ configures WPA2 alone instead. And WPA3 uses `sae_password` rather than
 `psk`, so the 8–63 character limit does not apply and a longer or non-ASCII
 password is perfectly good.
 
+## Joining can strand a device
+
+`SELECT_NETWORK` disables every other network — `wpa_supplicant.c` sets
+`other_ssid->disabled` for all of them — so between selecting a network and
+learning whether it associated, the daemon has nothing else it may use. If
+the attempt fails, the example puts back what it disabled. If the *client*
+dies first, nothing does.
+
+That window is the join timeout, and no client can close it: the control
+interface has no transaction, and a `SIGKILL`, an OOM kill or a power cut
+cannot be caught. The example narrows it as far as it can — it writes nothing
+to stdout between selecting and knowing, so a closed pipe cannot panic it —
+but the hole is real.
+
+So the way back is a command:
+
+```
+$ wpa --iface wlan0 recover
+every configured network enabled; the daemon will choose
+```
+
+`SELECT_NETWORK any` clears both the disable and the temporary disable a
+failed authentication adds. Anything calling `join` unsupervised on a device
+reached over the air should be paired with a watchdog that can run this.
+
 ## Design
 
 The library never retries and never decides policy: what to do when the daemon

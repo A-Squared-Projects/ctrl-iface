@@ -88,6 +88,15 @@ enum Command {
     /// The daemon refuses unless its own configuration carries
     /// `update_config=1`.
     Save,
+
+    /// Enable every configured network and let the daemon choose one.
+    ///
+    /// The way back from a join that left the daemon with nothing it may
+    /// associate to: selecting a network disables all the others, and a
+    /// client that dies before it can undo that leaves them disabled.
+    /// `SELECT_NETWORK any` clears both the disable and any temporary
+    /// disable a failed authentication added.
+    Recover,
 }
 
 /// An SSID typed as text.
@@ -215,6 +224,12 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Monitor => watch(&mut monitor, &mut events),
         Command::Forget { target, save } => forget(&mut wpa, &mut buf, target.ssid(), *save),
         Command::Save => save_config(&mut wpa, &mut buf),
+        Command::Recover => {
+            wpa.select_any(&mut buf)
+                .map_err(|error| error.to_string())?;
+            println!("every configured network enabled; the daemon will choose");
+            Ok(())
+        }
         Command::Join(join) => {
             let ssid = join.target.ssid();
             join_network(
@@ -410,9 +425,15 @@ fn join_network(
 
     // A failed join must not be a lockout: selecting this network disabled
     // every other one, so put them back before reporting why it failed
-    if let Err(problem) = watch_join(monitor, events, id, wait) {
-        restore(wpa, buf, id, added, &was_enabled);
-        return Err(problem);
+    let notes = match watch_join(monitor, events, id, wait) {
+        Ok(notes) => notes,
+        Err(problem) => {
+            restore(wpa, buf, id, added, &was_enabled);
+            return Err(problem);
+        }
+    };
+    for note in notes {
+        println!("{note}");
     }
 
     // Only once it worked: writing a network that does not associate is a
@@ -522,7 +543,11 @@ fn watch_join(
     events: &mut Buf,
     id: NetworkId,
     wait: Duration,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
+    // Collected rather than printed. Between selecting the network and
+    // knowing whether it worked, a write to a closed pipe would panic, and a
+    // panic skips the undo that stops a failed join stranding the device
+    let mut notes = Vec::new();
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -535,8 +560,8 @@ fn watch_join(
 
         match event.kind() {
             EventKind::CtrlEventConnected => {
-                println!("connected: {}", event.params);
-                return Ok(());
+                notes.push(format!("connected: {}", event.params));
+                return Ok(notes);
             }
             // The event that says why joining failed. The daemon emits it
             // when it gives up rather than once per attempt, and reason
@@ -559,10 +584,10 @@ fn watch_join(
                 });
             }
             EventKind::CtrlEventNetworkNotFound => {
-                eprintln!("not found yet; the daemon is still looking");
+                notes.push(String::from("not found yet; the daemon is still looking"));
             }
             EventKind::CtrlEventAssocReject | EventKind::CtrlEventAuthReject => {
-                eprintln!("rejected: {}", event.params);
+                notes.push(format!("rejected: {}", event.params));
             }
             _ => continue,
         }

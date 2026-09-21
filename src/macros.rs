@@ -135,6 +135,25 @@ macro_rules! for_each_command {
             /// Remove every configured network.
             remove_all_networks() -> () = Ok_(String::from("REMOVE_NETWORK all"));
 
+            /// Enable every configured network and let the daemon choose.
+            ///
+            /// `SELECT_NETWORK any`, which clears each network's disabled
+            /// flag *and* any temporary disable a failed authentication left
+            /// on it. This is how a daemon left with nothing it may
+            /// associate to is put right - the state a selected network that
+            /// then failed leaves behind.
+            select_any() -> () = Ok_(String::from("SELECT_NETWORK any"));
+
+            /// Enable every configured network.
+            ///
+            /// Unlike [`select_any`](Self::select_any) this leaves a
+            /// temporary disable in place, so a network that just failed
+            /// authentication stays out until it expires.
+            enable_all_networks() -> () = Ok_(String::from("ENABLE_NETWORK all"));
+
+            /// Disable every configured network.
+            disable_all_networks() -> () = Ok_(String::from("DISABLE_NETWORK all"));
+
             /// Pin a network to one BSSID, or pass `any` to unpin it.
             set_network_bssid(id: NetworkId, bssid: &str) -> () =
                 Ok_(format!("BSSID {id} {bssid}"));

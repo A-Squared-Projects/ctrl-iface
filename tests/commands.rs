@@ -440,3 +440,36 @@ fn a_real_status_reply_reads_end_to_end() {
     assert_eq!(status.vars().get("sae_group"), Some("19"));
     assert_eq!(status.vars().get("max_nss_rx"), Some("1"));
 }
+
+/// The way back from a daemon left with nothing it may associate to.
+///
+/// `SELECT_NETWORK any` clears every network's disabled flag *and* the
+/// temporary disable a failed authentication leaves, which is what a client
+/// that died mid-join leaves behind. `ENABLE_NETWORK all` clears only the
+/// first of those.
+#[test]
+fn the_daemons_own_way_back_is_one_command() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("SELECT_NETWORK any", "OK\n"),
+            ("ENABLE_NETWORK all", "OK\n"),
+            ("DISABLE_NETWORK all", "OK\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    wpa.select_any(&mut buf).unwrap();
+    wpa.enable_all_networks(&mut buf).unwrap();
+    wpa.disable_all_networks(&mut buf).unwrap();
+
+    assert_eq!(
+        fake.received(),
+        [
+            "SELECT_NETWORK any",
+            "ENABLE_NETWORK all",
+            "DISABLE_NETWORK all"
+        ]
+    );
+}
