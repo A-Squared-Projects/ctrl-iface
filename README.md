@@ -188,10 +188,16 @@ guest                              -66    5200  02:00:00:00:04:00  open
 corp                               -70    2462  02:00:00:00:05:00  unsupported: 802.1X
 ancient                            -75    2412  02:00:00:00:06:00  unsupported: WEP
 
-$ WPA_PASSPHRASE=hunter2hunter2 cargo run --example wpa -- --iface wlan0 join home
+$ WPA_PASSPHRASE=hunter2hunter2 cargo run --example wpa -- --iface wlan0 join home --save
 home is WPA2/WPA3
 connected: - Connection to 02:00:00:00:01:00 completed
+configuration written
 ```
+
+Nothing writes the configuration file unless asked: `--save` on `join` and
+`forget`, or the `save` command on its own. The daemon refuses `SAVE_CONFIG`
+unless its own configuration carries `update_config=1`, and says why only in
+its debug log — so the example says it instead.
 
 `--passphrase` is accepted too, but the environment variable is better: a
 command line is readable by any process on the machine. A name that is not

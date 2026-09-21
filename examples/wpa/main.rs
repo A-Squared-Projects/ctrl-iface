@@ -77,7 +77,17 @@ enum Command {
     Forget {
         #[command(flatten)]
         target: Target,
+
+        /// Write the configuration file afterwards.
+        #[arg(long)]
+        save: bool,
     },
+
+    /// Write the running configuration back to its file.
+    ///
+    /// The daemon refuses unless its own configuration carries
+    /// `update_config=1`.
+    Save,
 }
 
 /// An SSID typed as text.
@@ -145,6 +155,11 @@ struct Join {
     /// Seconds to wait for the association to complete.
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
     wait: u64,
+
+    /// Write the configuration file once associated, so the network
+    /// survives a restart.
+    #[arg(long)]
+    save: bool,
 }
 
 fn main() -> ExitCode {
@@ -198,7 +213,8 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Scan => scan(&mut wpa, &mut monitor, &mut buf, &mut events),
         Command::Status => status(&mut wpa, &mut buf),
         Command::Monitor => watch(&mut monitor, &mut events),
-        Command::Forget { target } => forget(&mut wpa, &mut buf, target.ssid()),
+        Command::Forget { target, save } => forget(&mut wpa, &mut buf, target.ssid(), *save),
+        Command::Save => save_config(&mut wpa, &mut buf),
         Command::Join(join) => {
             let ssid = join.target.ssid();
             join_network(
@@ -210,6 +226,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 join.passphrase.as_deref(),
                 join.hidden,
                 Duration::from_secs(join.wait),
+                join.save,
             )
         }
     }
@@ -318,6 +335,7 @@ fn join_network(
     secret: Option<&str>,
     hidden: bool,
     wait: Duration,
+    save: bool,
 ) -> Result<(), String> {
     trigger_scan(wpa, monitor, buf, events)?;
 
@@ -381,7 +399,32 @@ fn join_network(
 
     wpa.select_network(id, buf)
         .map_err(|error| error.to_string())?;
-    watch_join(monitor, events, id, wait)
+    watch_join(monitor, events, id, wait)?;
+    // Only once it worked: writing a network that does not associate is a
+    // worse outcome than not writing one
+    match save {
+        true => save_config(wpa, buf),
+        false => Ok(()),
+    }
+}
+
+/// Write the running configuration back to its file.
+///
+/// A refusal is almost always one thing, and the reply does not say so: the
+/// daemon refuses unless its configuration carries `update_config=1`, and
+/// puts that reason only in its own debug log.
+fn save_config(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
+    match wpa.save_config(buf) {
+        Ok(()) => {
+            println!("configuration written");
+            Ok(())
+        }
+        Err(Error::Refused { .. }) => Err(String::from(
+            "the daemon would not write its configuration: wpa_supplicant.conf \
+             needs update_config=1 before SAVE_CONFIG is allowed",
+        )),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn describe_refusal(refused: plan::Refused) -> String {
@@ -465,15 +508,20 @@ fn watch_join(
     Err(String::from("timed out waiting to associate"))
 }
 
-fn forget(wpa: &mut Client, buf: &mut Buf, ssid: Ssid) -> Result<(), String> {
+fn forget(wpa: &mut Client, buf: &mut Buf, ssid: Ssid, save: bool) -> Result<(), String> {
     let Some(id) = existing(wpa, buf, &ssid)? else {
         return Err(format!("no network configured for {}", show(&ssid)));
     };
     wpa.remove_network(id, buf)
         .map_err(|error| error.to_string())?;
-    wpa.save_config(buf).map_err(|error| error.to_string())?;
     println!("removed network {id}");
-    Ok(())
+    // Removing a network and persisting that removal are separate decisions,
+    // and rewriting someone's configuration file uninvited is not this
+    // client's to take
+    match save {
+        true => save_config(wpa, buf),
+        false => Ok(()),
+    }
 }
 
 fn status(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
@@ -492,17 +540,37 @@ fn status(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
     // FAIL here simply means there is nothing to measure, and parses to a
     // block whose every field is absent
     let signal = wpa.signal_poll(buf).map_err(|error| error.to_string())?;
+
     if let Ok(Some(rssi)) = signal.rssi() {
-        println!("  signal    {rssi} dBm");
+        // The averages are what a display wants: an instantaneous RSSI
+        // swings several dB between one poll and the next
+        let smoothed = match (signal.avg_rssi(), signal.avg_beacon_rssi()) {
+            (Ok(Some(average)), Ok(Some(beacons))) => {
+                format!(" (average {average}, beacons {beacons})")
+            }
+            (Ok(Some(average)), _) => format!(" (average {average})"),
+            _ => String::new(),
+        };
+        println!("  signal    {rssi} dBm{smoothed}");
     }
+    // Absent where the driver cannot measure it, which it says with a value
+    // no radio could report rather than by leaving the field out
     if let Ok(Some(noise)) = signal.noise() {
         println!("  noise     {noise} dBm");
     }
     if let Ok(Some(speed)) = signal.linkspeed() {
         println!("  linkspeed {speed} Mbps");
     }
-    if let Some(width) = signal.width() {
-        println!("  width     {width}");
+    if let Ok(Some(frequency)) = signal.frequency() {
+        let width = signal.width().unwrap_or("unknown width");
+        // The centre only says something on a channel wider than 20 MHz;
+        // below that it is the primary and repeating it is noise
+        match signal.center_frq1() {
+            Ok(Some(centre)) if centre != frequency => {
+                println!("  channel   {frequency} MHz, {width}, centred {centre} MHz");
+            }
+            _ => println!("  channel   {frequency} MHz, {width}"),
+        }
     }
     Ok(())
 }

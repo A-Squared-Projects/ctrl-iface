@@ -266,3 +266,42 @@ fn the_all_mask_is_every_bit_except_the_delimiter() {
     assert!(BssMask::ALL.contains(BssMask::AP_MLD_ADDR));
     assert!(!BssMask::ALL.contains(BssMask::DELIM));
 }
+
+/// Verbatim from a real daemon, so the fixture is not this crate's idea of
+/// what a reply looks like.
+const LIVE_SIGNAL_POLL: &str = "RSSI=-67\n\
+                                LINKSPEED=65\n\
+                                NOISE=9999\n\
+                                FREQUENCY=2462\n\
+                                WIDTH=20 MHz\n\
+                                CENTER_FRQ1=2462\n\
+                                AVG_RSSI=-58\n\
+                                AVG_BEACON_RSSI=-57\n";
+
+#[test]
+fn a_real_signal_poll_reply_reads_end_to_end() {
+    let fake =
+        FakeSupplicant::new("wlan0", replies(vec![("SIGNAL_POLL", LIVE_SIGNAL_POLL)])).unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let signal = wpa.signal_poll(&mut buf).unwrap();
+
+    assert_eq!(signal.rssi().unwrap(), Some(-67));
+    assert_eq!(signal.linkspeed().unwrap(), Some(65));
+    assert_eq!(signal.frequency().unwrap(), Some(2462));
+    assert_eq!(signal.width(), Some("20 MHz"));
+    assert_eq!(signal.avg_rssi().unwrap(), Some(-58));
+    assert_eq!(signal.avg_beacon_rssi().unwrap(), Some(-57));
+
+    // The driver here cannot measure a noise floor, and says so with a value
+    // no radio could report rather than by leaving the field out
+    assert_eq!(signal.noise().unwrap(), None);
+    assert!(
+        signal.0.get("NOISE").is_some(),
+        "the field is present; the reading is not"
+    );
+
+    // On a 20 MHz channel the centre is the primary
+    assert_eq!(signal.center_frq1().unwrap(), Some(2462));
+    assert_eq!(signal.center_frq2().unwrap(), None);
+}

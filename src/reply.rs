@@ -426,6 +426,20 @@ impl<'a> SignalPoll<'a> {
         self.0.get("WIDTH")
     }
 
+    /// MHz: the centre of the channel in use.
+    ///
+    /// Equal to [`SignalPoll::frequency`] on a 20 MHz channel, and different
+    /// from it on anything wider - which is what makes it worth reporting
+    /// separately rather than folding into the primary frequency.
+    pub fn center_frq1(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("CENTER_FRQ1")
+    }
+
+    /// MHz: the centre of the second segment, for an 80+80 MHz channel.
+    pub fn center_frq2(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("CENTER_FRQ2")
+    }
+
     /// dBm.
     pub fn avg_rssi(&self) -> Result<Option<i32>, ParseError> {
         self.0.num("AVG_RSSI")
