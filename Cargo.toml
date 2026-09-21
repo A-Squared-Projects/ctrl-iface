@@ -1,0 +1,21 @@
+[package]
+name = "ctrl-iface"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Rust client for the wpa_supplicant/hostapd control interface"
+repository = "https://github.com/A-Squared-Projects/ctrl-iface"
+license = "MIT"
+readme = "README.md"
+keywords = ["wpa_supplicant", "hostapd", "wifi", "ctrl_iface", "wpa_cli"]
+categories = ["network-programming", "os::unix-apis"]
+
+[dependencies]
+thiserror = "2"
+log = "0.4"
+bitflags = "2"
+hex = "0.4"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

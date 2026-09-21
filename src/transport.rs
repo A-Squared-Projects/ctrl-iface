@@ -1,0 +1,275 @@
+//! Socket mechanics, and no knowledge of the commands themselves.
+//!
+//! The interface is a UNIX *datagram* socket, not a stream: the client binds
+//! its own socket, connects to the daemon's, and every command and reply is
+//! one datagram. That is why the client needs an address of its own - the
+//! daemon replies to it by name, and a datagram socket resolves that address
+//! afresh for every reply.
+//!
+//! This layer exists apart from the command surface so the same protocol
+//! handling can later be driven by an async transport without touching it.
+
+use crate::error::{Error, Result};
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixDatagram;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Where wpa_supplicant keeps its per-interface sockets by default, per
+/// `CONFIG_CTRL_IFACE_DIR` in `wpa_cli.c`.
+pub const DEFAULT_CTRL_DIR: &str = "/var/run/wpa_supplicant";
+
+/// The same for hostapd, per `CONFIG_CTRL_IFACE_DIR` in `hostapd_cli.c`. The
+/// protocol either side of the socket is identical - upstream serves both from
+/// one `wpa_ctrl.c`.
+pub const HOSTAPD_CTRL_DIR: &str = "/var/run/hostapd";
+
+/// Where this client puts its own socket, when it needs one on disk at all.
+/// Only used where the abstract namespace is unavailable.
+pub const DEFAULT_CLIENT_DIR: &str = "/tmp";
+
+/// Prefix marking an abstract-namespace address, as `wpa_ctrl.c` spells it.
+pub const ABSTRACT_PREFIX: &str = "@abstract:";
+
+/// Long enough for a busy supplicant to answer a scan, short enough that a
+/// caller blocked on a dead daemon notices.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One datagram. Scan results on a crowded band are the big ones; the daemon
+/// itself caps replies well below this.
+pub const RECV_BUFFER: usize = 65536;
+
+/// Build the socket path for an interface.
+pub fn interface_path(ifname: &str, ctrl_dir: &str) -> PathBuf {
+    Path::new(ctrl_dir).join(ifname)
+}
+
+/// A receive buffer, owned by the caller rather than the connection.
+///
+/// Replies borrow from this, not from the [`crate::Client`], which is what
+/// lets a walk hold one reply while issuing the next command.
+pub struct Buf {
+    bytes: Vec<u8>,
+    len: usize,
+}
+
+impl Default for Buf {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Buf {
+    /// A buffer large enough for any datagram the daemon will send.
+    pub fn new() -> Self {
+        Buf {
+            bytes: vec![0; RECV_BUFFER],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
+    /// Copy an already-received message in, returning its length. Returns a
+    /// length rather than a `&str` so no borrow escapes: the caller decodes
+    /// once, at the end, whichever branch produced the bytes.
+    pub(crate) fn fill(&mut self, source: &[u8]) -> usize {
+        let len = source.len().min(self.bytes.len());
+        self.bytes[..len].copy_from_slice(&source[..len]);
+        len
+    }
+
+    /// Decode the first `len` bytes as text.
+    ///
+    /// Bytes that are not UTF-8 are replaced rather than rejected: SSIDs reach
+    /// us printf-escaped so this should never fire, but losing a byte of an
+    /// access point's name must not lose the whole message.
+    pub(crate) fn finish(&mut self, len: usize) -> &str {
+        self.len = len;
+        let bytes = &mut self.bytes[..len];
+        loop {
+            match std::str::from_utf8(bytes) {
+                Ok(_) => break,
+                Err(error) => {
+                    let start = error.valid_up_to();
+                    let width = error.error_len().unwrap_or(bytes.len() - start);
+                    log::warn!("Replacing {width} non-UTF-8 byte(s) at offset {start}");
+                    bytes[start..start + width].fill(b'?');
+                }
+            }
+        }
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+/// A datagram connection to one control socket.
+#[derive(Debug)]
+pub struct Transport {
+    socket: UnixDatagram,
+    path: PathBuf,
+    /// The filesystem address we bound, where the abstract namespace was not
+    /// available. `None` means there is nothing to unlink.
+    bound: Option<PathBuf>,
+    timeout: Duration,
+}
+
+impl Transport {
+    /// Bind our own socket and connect it to the daemon's.
+    ///
+    /// Linux's abstract namespace avoids the client-address problem rather
+    /// than managing it: the address lives outside the filesystem, needs no
+    /// writable directory, and disappears with the socket even if the process
+    /// is killed outright. A filesystem path is the fallback, and then the
+    /// address is a real file that a `SIGKILL`ed process leaves behind.
+    pub fn open(path: &Path, client_dir: &Path, timeout: Duration) -> Result<Self> {
+        let name = format!("ctrl_iface_{}-{}", std::process::id(), next_counter());
+        let (socket, bound) = bind(&name, client_dir).map_err(|source| Error::Connect {
+            path: path.to_owned(),
+            source,
+        })?;
+
+        let connect = connect(&socket, path);
+        if let Err(source) = connect {
+            if let Some(leftover) = &bound {
+                let _ = std::fs::remove_file(leftover);
+            }
+            return Err(Error::Connect {
+                path: path.to_owned(),
+                source,
+            });
+        }
+
+        socket
+            .set_read_timeout(Some(timeout))
+            .map_err(|source| Error::Connect {
+                path: path.to_owned(),
+                source,
+            })?;
+
+        log::debug!(
+            "Opened {} as {}",
+            path.display(),
+            bound
+                .as_deref()
+                .map_or_else(|| format!("@{name}"), |p| p.display().to_string())
+        );
+        Ok(Transport {
+            socket,
+            path: path.to_owned(),
+            bound,
+            timeout,
+        })
+    }
+
+    /// The control socket this connection talks to.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Send one command. No terminator: the datagram boundary is the frame.
+    pub fn send(&self, command: &str) -> Result<()> {
+        self.socket.send(command.as_bytes())?;
+        Ok(())
+    }
+
+    /// Receive one datagram into `buf`, returning how many bytes arrived.
+    pub fn receive(
+        &self,
+        buf: &mut Buf,
+        timeout: Option<Duration>,
+        command: &str,
+    ) -> Result<usize> {
+        let wanted = timeout.unwrap_or(self.timeout);
+        self.socket.set_read_timeout(Some(wanted))?;
+        match self.socket.recv(buf.as_mut_slice()) {
+            Ok(len) => Ok(len),
+            // Which of the two arrives depends on the platform, so treat both
+            // as the timeout they are
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Err(Error::Timeout {
+                    command: command.to_owned(),
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl AsFd for Transport {
+    /// The control socket, for driving events from an event loop instead of
+    /// polling. Register it for read and drain while datagrams keep arriving:
+    /// one readable socket can hold more than one.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
+    }
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        // Only the filesystem fallback leaves anything behind; an abstract
+        // address goes with the socket. Deliberately no DETACH here: blocking
+        // I/O in Drop is a trap, and closing the socket ends the daemon's
+        // registration anyway.
+        if let Some(path) = &self.bound {
+            if let Err(error) = std::fs::remove_file(path) {
+                log::warn!("Could not unlink {}: {error}", path.display());
+            }
+        }
+    }
+}
+
+fn next_counter() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(target_os = "linux")]
+fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::SocketAddr;
+
+    match SocketAddr::from_abstract_name(name.as_bytes())
+        .and_then(|address| UnixDatagram::bind_addr(&address))
+    {
+        Ok(socket) => Ok((socket, None)),
+        Err(error) => {
+            log::debug!("Abstract namespace unavailable ({error}); binding a file");
+            bind_file(name, client_dir)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bind(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
+    bind_file(name, client_dir)
+}
+
+fn bind_file(name: &str, client_dir: &Path) -> io::Result<(UnixDatagram, Option<PathBuf>)> {
+    let path = client_dir.join(name);
+    // A crashed predecessor's leftover, if any
+    let _ = std::fs::remove_file(&path);
+    let socket = UnixDatagram::bind(&path)?;
+    Ok((socket, Some(path)))
+}
+
+fn connect(socket: &UnixDatagram, path: &Path) -> io::Result<()> {
+    // "@abstract:name" addresses the abstract namespace, the spelling
+    // wpa_ctrl.c uses; anything else is a filesystem path
+    #[cfg(target_os = "linux")]
+    if let Some(name) = path.to_str().and_then(|p| p.strip_prefix(ABSTRACT_PREFIX)) {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+        let address = SocketAddr::from_abstract_name(name.as_bytes())?;
+        return socket.connect_addr(&address);
+    }
+    socket.connect(path)
+}

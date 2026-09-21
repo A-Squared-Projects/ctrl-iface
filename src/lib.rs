@@ -1,0 +1,64 @@
+//! A Rust client for the wpa_supplicant / hostapd control interface.
+//!
+//! The control interface is a UNIX datagram socket carrying one command or
+//! event per datagram, so a client is a socket rather than a subprocess or a C
+//! extension - no `wpa_cli`, and no `libwpa_client`.
+//!
+//! One protocol serves both daemons: upstream implements it once, in
+//! `src/common/wpa_ctrl.c`, which is what `wpa_cli` and `hostapd_cli` both
+//! link. Only the socket directory differs.
+//!
+//! ```no_run
+//! use ctrl_iface::{Buf, Client};
+//!
+//! let mut buf = Buf::new();
+//! let mut wpa = Client::open("wlan0")?;
+//! println!("{:?}", wpa.status(&mut buf)?.wpa_state());
+//! # Ok::<(), ctrl_iface::Error>(())
+//! ```
+//!
+//! Replies borrow from the [`Buf`] the caller passes in rather than from the
+//! connection, so nothing is copied and a walk can hold one reply while
+//! issuing the next command.
+//!
+//! # Events
+//!
+//! A connection receives unsolicited events only after `ATTACH`. The
+//! recommended pattern is one connection for commands and a second, attached,
+//! for events, so a command's reply is never interleaved with an event.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use ctrl_iface::{Buf, Client};
+//!
+//! let mut buf = Buf::new();
+//! let mut monitor = Client::open("wlan0")?.attach(&mut buf).map_err(|e| e.source)?;
+//! while let Some(event) = monitor.next_event(Duration::from_secs(10), &mut buf)? {
+//!     println!("{} {}", event.name, event.params);
+//! }
+//! # Ok::<(), ctrl_iface::Error>(())
+//! ```
+//!
+//! # Design
+//!
+//! The library never retries and never decides policy - what to do when the
+//! daemon is unreachable is the caller's call, because only the caller knows
+//! whether a repeat is safe. Values passed to the daemon are used verbatim:
+//! the case and encoding of a credential are meaningful.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod client;
+pub mod error;
+pub mod event;
+pub mod reply;
+pub mod ssid;
+pub mod transport;
+
+pub use client::{AttachError, Attached, BssWalk, Client, Reply, ScanResults};
+pub use error::{Error, ParseError, Result};
+pub use event::{Disconnected, Event, Priority, SsidTempDisabled, View};
+pub use reply::{Bss, BssMask, ScanResult, Status, Vars};
+pub use ssid::{printf_decode, quote, Ssid};
+pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};
