@@ -172,6 +172,47 @@ tree, and a blocking caller should not pay for it. Waiting for an event is
 cancel-safe — a datagram arrives whole or not at all — while a request is not,
 since the command has already gone out.
 
+## An example client
+
+`examples/wpa` is a working client: it scans, classifies what is on air,
+configures a network for whichever variant the AP advertises, and watches the
+join happen.
+
+```
+$ cargo run --example wpa -- --iface wlan0 scan
+SSID                               dBm     MHz  BSSID              security
+home                               -40    2412  02:00:00:00:01:00  WPA2/WPA3
+modern                             -55    2437  02:00:00:00:02:00  WPA3
+cafe                               -60    5180  02:00:00:00:03:00  OWE
+guest                              -66    5200  02:00:00:00:04:00  open
+corp                               -70    2462  02:00:00:00:05:00  unsupported: 802.1X
+ancient                            -75    2412  02:00:00:00:06:00  unsupported: WEP
+
+$ cargo run --example wpa -- --iface wlan0 join home --passphrase hunter2hunter2
+home is WPA2/WPA3
+connected: - Connection to 02:00:00:00:01:00 completed
+```
+
+The decision of *what to configure* lives in the example, not the library —
+whether to touch WEP, what to do about an enterprise network, and which of
+two workable settings to prefer are all policy. Each variant wants something
+different:
+
+| advertised | `key_mgmt` | secret | `ieee80211w` |
+|---|---|---|---|
+| open | `NONE` | — | — |
+| OWE | `OWE` | — | required |
+| WPA2 | `WPA-PSK` | `psk`, quoted | — |
+| WPA2/WPA3 | `WPA-PSK SAE` | `psk`, quoted | optional |
+| WPA3 | `SAE` | `sae_password` | required |
+
+Two of those rows are easy to get wrong. A **derived 64-hex key** can only
+ever serve WPA2 — SAE derives its own key from the password — so offering it
+alongside SAE advertises something the station cannot do; the example
+configures WPA2 alone instead. And WPA3 uses `sae_password` rather than
+`psk`, so the 8–63 character limit does not apply and a longer or non-ASCII
+password is perfectly good.
+
 ## Design
 
 The library never retries and never decides policy: what to do when the daemon

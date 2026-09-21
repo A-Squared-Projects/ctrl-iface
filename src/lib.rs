@@ -105,5 +105,8 @@ pub use reply::{
     Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
 };
 pub use security::{KeyMgmt, Pmf, Security};
-pub use ssid::{printf_decode, quote, Ssid};
+pub use ssid::{
+    is_passphrase, is_raw_psk, printf_decode, psk_value, quote, Ssid, PASSPHRASE_MAX_LEN,
+    PASSPHRASE_MIN_LEN,
+};
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};

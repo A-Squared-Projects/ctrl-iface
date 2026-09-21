@@ -335,3 +335,40 @@ pub fn quote(value: &str) -> String {
     out.push('"');
     out
 }
+
+/// The lengths WPA2 accepts for a `psk` passphrase.
+///
+/// SAE has no such limit - it derives its key from the password whatever the
+/// length - so a secret outside this range can still serve a WPA3 network
+/// through `sae_password`, just not a WPA2 one through `psk`.
+pub const PASSPHRASE_MIN_LEN: usize = 8;
+/// See [`PASSPHRASE_MIN_LEN`].
+pub const PASSPHRASE_MAX_LEN: usize = 63;
+
+/// Whether a secret can serve as a WPA2 passphrase.
+pub fn is_passphrase(secret: &str) -> bool {
+    (PASSPHRASE_MIN_LEN..=PASSPHRASE_MAX_LEN).contains(&secret.len())
+}
+
+/// Whether a secret is a raw 256-bit key rather than a passphrase.
+///
+/// The `psk` network variable takes either: a passphrase in quotes, or the
+/// key itself as 64 hex digits, unquoted. The distinction decides more than
+/// quoting - SAE derives its key from the password, so a raw key can only
+/// ever serve WPA2, and offering it to SAE advertises something the station
+/// cannot do.
+pub fn is_raw_psk(secret: &str) -> bool {
+    secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The wire form of a secret for the `psk` network variable: a raw key
+/// unquoted, anything else quoted.
+///
+/// Quoting a raw key gets it refused as an over-long passphrase, which is the
+/// mistake this exists to prevent.
+pub fn psk_value(secret: &str) -> String {
+    match is_raw_psk(secret) {
+        true => secret.to_owned(),
+        false => quote(secret),
+    }
+}
