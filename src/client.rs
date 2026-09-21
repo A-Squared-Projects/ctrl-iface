@@ -8,7 +8,8 @@ use crate::command::{
 };
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event};
-use crate::id::{CredId, NetworkId};
+use crate::id::{CredId, DeviceIdentityId, NetworkId};
+use crate::p2p::Dira;
 use crate::reply::{Bss, BssMask, DriverFlags, Links, LogLevel, LogSettings, Status};
 use crate::reply::{Network, P2pPeer, SignalPoll, Station, Vars};
 use crate::transport::{

@@ -5,11 +5,12 @@ mod support;
 
 use core::num::NonZeroU16;
 use ctrl_iface::p2p::{
-    self, escape_service_info, Apsd, Asp, AutoAccept, ConcurrencyPreference, Connect, ExtListen,
-    Find, FindType, FreqRange, GoIntent, GroupAdd, Invite, ListenTiming, Method, PinRole, Role,
-    ServDiscReq, ServDiscResp, Service, ServiceKey, Setting,
+    self, escape_service_info, Apsd, Asp, AspProvision, AutoAccept, ConcurrencyPreference, Connect,
+    ConnectionCapability, ExtListen, Find, FindType, FreqRange, GoIntent, GroupAdd, Invite,
+    ListenTiming, Method, PeerAddress, PinRole, Presence, PresenceRequest, Role, ServDiscReq,
+    ServDiscResp, Service, ServiceKey, Setting,
 };
-use ctrl_iface::{Buf, Client, NetworkId};
+use ctrl_iface::{Buf, Client, DeviceIdentityId, NetworkId};
 use std::time::Duration;
 use support::{replies, FakeSupplicant};
 
@@ -544,4 +545,204 @@ fn the_service_and_set_commands_reach_the_daemon_as_written() {
     // crosses between the two
     let interface = wpa.p2p_group_member("02:00:00:00:01:00", &mut buf).unwrap();
     assert_eq!(interface, "02:00:00:00:01:01");
+}
+
+#[test]
+fn a_presence_request_is_two_values_or_four_never_one_or_three() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("P2P_PRESENCE_REQ", "OK\n"),
+            ("P2P_PRESENCE_REQ 30000 102400", "OK\n"),
+            ("P2P_PRESENCE_REQ 30000 102400 20000 102400", "OK\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    // The daemon reads the pairs by walking spaces; an odd count runs off
+    // the end and is refused, which is why the second pair is a pair
+    wpa.p2p_presence_req(None, &mut buf).unwrap();
+    wpa.p2p_presence_req(
+        Some(PresenceRequest {
+            preferred: Presence {
+                duration: 30000,
+                interval: 102400,
+            },
+            acceptable: None,
+        }),
+        &mut buf,
+    )
+    .unwrap();
+    wpa.p2p_presence_req(
+        Some(PresenceRequest {
+            preferred: Presence {
+                duration: 30000,
+                interval: 102400,
+            },
+            acceptable: Some(Presence {
+                duration: 20000,
+                interval: 102400,
+            }),
+        }),
+        &mut buf,
+    )
+    .unwrap();
+}
+
+#[test]
+fn removing_a_client_says_which_of_its_two_addresses_it_was_given() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("P2P_REMOVE_CLIENT 02:00:00:00:01:00", "OK\n"),
+            ("P2P_REMOVE_CLIENT iface=02:00:00:00:01:01", "OK\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    wpa.p2p_remove_client(PeerAddress::Device("02:00:00:00:01:00"), &mut buf)
+        .unwrap();
+    // Without iface= the daemon reads the value as a device address and
+    // finds no such peer, rather than reporting the mix-up
+    wpa.p2p_remove_client(PeerAddress::Interface("02:00:00:00:01:01"), &mut buf)
+        .unwrap();
+}
+
+#[test]
+fn the_bare_p2p_verbs_reach_the_daemon_as_written() {
+    let verbs = [
+        "P2P_CANCEL",
+        "P2P_FLUSH",
+        "P2P_UNAUTHORIZE 02:00:00:00:01:00",
+        "P2P_REMOVE_IDENTITY",
+        "P2P_LO_START 2437 500 1000 10",
+        "P2P_LO_STOP",
+    ];
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(verbs.iter().map(|verb| (*verb, "OK\n")).collect()),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    wpa.p2p_cancel(&mut buf).unwrap();
+    wpa.p2p_flush(&mut buf).unwrap();
+    wpa.p2p_unauthorize("02:00:00:00:01:00", &mut buf).unwrap();
+    wpa.p2p_remove_identity(&mut buf).unwrap();
+    // Four positional integers read with one sscanf: no names, only order
+    wpa.p2p_lo_start(2437, 500, 1000, 10, &mut buf).unwrap();
+    wpa.p2p_lo_stop(&mut buf).unwrap();
+
+    assert_eq!(fake.received(), verbs);
+}
+
+#[test]
+fn a_device_identity_attribute_is_read_out_and_checked_back_in() {
+    let nonce = "0011223344556677";
+    let tag = "8899aabbccddeeff";
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            (
+                "P2P_GET_DIRA",
+                "02:00:00:00:00:01 0011223344556677 8899aabbccddeeff\n",
+            ),
+            (
+                "P2P_VALIDATE_DIRA 02:00:00:00:01:00 nonce=0011223344556677 tag=8899aabbccddeeff",
+                "3\n",
+            ),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let dira = wpa.p2p_get_dira(&mut buf).unwrap();
+    assert_eq!(dira.address(), Some("02:00:00:00:00:01"));
+    assert_eq!(dira.nonce(), Some(nonce));
+    assert_eq!(dira.tag(), Some(tag));
+    assert!(!dira.is_empty());
+
+    let matched = wpa
+        .p2p_validate_dira("02:00:00:00:01:00", nonce, tag, &mut buf)
+        .unwrap();
+    assert_eq!(matched, DeviceIdentityId(3));
+}
+
+#[test]
+fn a_device_not_configured_for_pairing_reports_no_attribute() {
+    let fake = FakeSupplicant::new("wlan0", replies(vec![("P2P_GET_DIRA", "\n")])).unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    // The daemon writes nothing rather than refusing, so an empty reply is
+    // "not configured for pairing" and not a failure
+    let dira = wpa.p2p_get_dira(&mut buf).unwrap();
+    assert!(dira.is_empty());
+    assert_eq!(dira.address(), None);
+}
+
+#[test]
+fn asp_provisioning_puts_info_last_and_status_before_it() {
+    let provision = AspProvision {
+        advertisement_id: 0x4de2_b6f1,
+        session_id: 0x0a1b_2c3d,
+        advertisement_mac: "02:00:00:00:01:00",
+        session_mac: "02:00:00:00:02:00",
+        method: Some(0x1000),
+        cpt: Some("UDP"),
+        role: Some(ConnectionCapability::GroupOwner),
+        info: Some("page 3"),
+    };
+
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            (
+                "P2P_ASP_PROVISION 02:00:00:00:01:00 adv_id=4de2b6f1 session=a1b2c3d \
+                 adv_mac=02:00:00:00:01:00 session_mac=02:00:00:00:02:00 method=1000 \
+                 cpt=UDP role=4 info=page 3",
+                "OK\n",
+            ),
+            (
+                "P2P_ASP_PROVISION_RESP 02:00:00:00:01:00 adv_id=4de2b6f1 session=a1b2c3d \
+                 adv_mac=02:00:00:00:01:00 session_mac=02:00:00:00:02:00 method=1000 \
+                 cpt=UDP role=4 status=0 info=page 3",
+                "OK\n",
+            ),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    wpa.p2p_asp_provision("02:00:00:00:01:00", provision, &mut buf)
+        .unwrap();
+    // Every field is found with os_strstr over the whole command, so a
+    // status appended after info= would be read as part of its text
+    wpa.p2p_asp_provision_resp("02:00:00:00:01:00", provision, 0, &mut buf)
+        .unwrap();
+}
+
+#[test]
+fn a_provisioning_role_carries_only_the_two_values_the_daemon_honours() {
+    // role= is read with strtol and anything but client or group owner is
+    // silently turned into "no role", so the other AutoAccept values have
+    // no business here
+    assert_eq!(ConnectionCapability::Client.as_u8(), 2);
+    assert_eq!(ConnectionCapability::GroupOwner.as_u8(), 4);
+
+    let minimal = AspProvision {
+        advertisement_id: 1,
+        session_id: 2,
+        advertisement_mac: "02:00:00:00:01:00",
+        session_mac: "02:00:00:00:02:00",
+        method: None,
+        cpt: None,
+        role: None,
+        info: None,
+    };
+    assert_eq!(
+        minimal.to_string(),
+        "adv_id=1 session=2 adv_mac=02:00:00:00:01:00 session_mac=02:00:00:00:02:00"
+    );
 }

@@ -5,10 +5,11 @@
 //! 0..15 and an extended-listen timing of zero are both refusals the daemon
 //! would only make at run time.
 
-use crate::command::{classify, read_text, Command, Ok_, ReturnsText};
+use crate::command::{classify, read_text, Command, Ok_, ReturnsId, ReturnsText};
 use crate::error::Result;
-use crate::id::NetworkId;
+use crate::id::{DeviceIdentityId, NetworkId};
 use core::fmt;
+use core::fmt::Write as _;
 use core::num::NonZeroU16;
 use std::borrow::Cow;
 
@@ -792,12 +793,14 @@ impl fmt::Display for Asp<'_> {
     }
 }
 
-/// Escape a value for `svc_info='...'`.
+/// Escape a value the daemon reads with `utf8_unescape` - `svc_info='...'`
+/// on an advertisement, and `info=` on an ASP provisioning command.
 ///
-/// The daemon reads from the opening quote to the first *bare* `'`, with `\`
-/// escaping the character after it. So an apostrophe in the text ends the
-/// value early unless it is escaped, which is a service description silently
-/// truncated rather than a command refused.
+/// It reads to the first *bare* `'`, with `\` escaping the character after
+/// it. So an apostrophe in the text ends the value early unless it is
+/// escaped, which is a description silently truncated rather than a command
+/// refused. (`svc_info` is additionally wrapped in quotes, which its own
+/// formatting adds; `info=` is not.)
 pub fn escape_service_info(info: &str) -> String {
     let mut escaped = String::with_capacity(info.len());
     for character in info.chars() {
@@ -924,4 +927,330 @@ pub fn service_flush() -> Ok_ {
 /// the two apart.
 pub fn group_member(device_address: &str) -> ReturnsText {
     ReturnsText::new(format!("P2P_GROUP_MEMBER {device_address}"))
+}
+
+/// `P2P_CANCEL` - abandon group formation in progress.
+///
+/// Distinct from [`stop_find`], which ends discovery: this drops a
+/// negotiation or an invitation already under way.
+pub fn cancel() -> Ok_ {
+    Ok_::new(String::from("P2P_CANCEL"))
+}
+
+/// `P2P_FLUSH` - drop discovered peers and stop pending operations.
+///
+/// Advertised services survive, and so do persistent groups: this clears
+/// what the daemon has learned about others, not what it was told about
+/// itself.
+pub fn flush() -> Ok_ {
+    Ok_::new(String::from("P2P_FLUSH"))
+}
+
+/// `P2P_UNAUTHORIZE <peer>` - withdraw an authorization a `P2P_CONNECT`
+/// with `auth` left waiting, so the peer's negotiation is no longer
+/// pre-accepted.
+pub fn unauthorize(peer: &str) -> Ok_ {
+    Ok_::new(format!("P2P_UNAUTHORIZE {peer}"))
+}
+
+/// Which of a peer's two addresses a command was given.
+///
+/// A P2P client has a device address, which is what events and the peer
+/// table report, and an interface address, which is what the group's
+/// station table is keyed by. [`group_member`] converts one to the other;
+/// this says which one is in hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerAddress<'a> {
+    /// A device address.
+    Device(&'a str),
+    /// An interface address, which the daemon has to be told about with
+    /// `iface=` or it reads the value as a device address and finds nothing.
+    Interface(&'a str),
+}
+
+impl fmt::Display for PeerAddress<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PeerAddress::Device(address) => f.write_str(address),
+            PeerAddress::Interface(address) => write!(f, "iface={address}"),
+        }
+    }
+}
+
+/// `P2P_REMOVE_CLIENT [iface=]<peer>` - evict a client and stop it rejoining.
+///
+/// Removes the peer from every persistent group this device owns, not only
+/// from the running one, so it cannot reconnect on the stored credential.
+pub fn remove_client(peer: PeerAddress<'_>) -> Ok_ {
+    Ok_::new(format!("P2P_REMOVE_CLIENT {peer}"))
+}
+
+/// `P2P_REMOVE_IDENTITY` - forget every stored P2P2 pairing identity.
+///
+/// After this a paired peer is a stranger again: the identity keys that let
+/// it be recognised across randomised addresses are gone, and pairing has
+/// to be done afresh.
+pub fn remove_identity() -> Ok_ {
+    Ok_::new(String::from("P2P_REMOVE_IDENTITY"))
+}
+
+/// One half of a presence request: how long the client needs the channel,
+/// and how often.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Presence {
+    /// Microseconds of presence needed.
+    pub duration: u32,
+    /// Microseconds between them.
+    pub interval: u32,
+}
+
+/// What a client asks a group owner to stay awake for.
+///
+/// Two pairs, because a client says what it would like *and* what it would
+/// settle for: a group owner that cannot meet the first may still be able
+/// to meet the second, and answering with only one leaves it nothing to
+/// offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresenceRequest {
+    /// What the client would like.
+    pub preferred: Presence,
+    /// What it would accept instead.
+    pub acceptable: Option<Presence>,
+}
+
+/// `P2P_PRESENCE_REQ [<duration> <interval> [<duration> <interval>]]` - ask
+/// the group owner for presence, or `None` to cancel a previous request.
+///
+/// Two values or four, never one or three: the daemon reads the pairs by
+/// walking spaces, and an odd count runs off the end and is refused.
+pub fn presence_req(request: Option<PresenceRequest>) -> Ok_ {
+    Ok_::new(match request {
+        None => String::from("P2P_PRESENCE_REQ"),
+        Some(PresenceRequest {
+            preferred,
+            acceptable: None,
+        }) => format!(
+            "P2P_PRESENCE_REQ {} {}",
+            preferred.duration, preferred.interval
+        ),
+        Some(PresenceRequest {
+            preferred,
+            acceptable: Some(acceptable),
+        }) => format!(
+            "P2P_PRESENCE_REQ {} {} {} {}",
+            preferred.duration, preferred.interval, acceptable.duration, acceptable.interval
+        ),
+    })
+}
+
+/// `P2P_LO_START <freq> <period> <interval> <count>` - hand the listen state
+/// to the driver, so discovery continues while the host sleeps.
+///
+/// Four positional integers read with one `sscanf`, so all four are
+/// required and there is no name to get wrong - only an order. Offloading
+/// is a driver capability: a driver without it refuses.
+pub fn lo_start(frequency: u32, period: u32, interval: u32, count: u32) -> Ok_ {
+    Ok_::new(format!(
+        "P2P_LO_START {frequency} {period} {interval} {count}"
+    ))
+}
+
+/// `P2P_LO_STOP` - take the listen state back from the driver.
+pub fn lo_stop() -> Ok_ {
+    Ok_::new(String::from("P2P_LO_STOP"))
+}
+
+/// The `P2P_GET_DIRA` reply: this device's Device Identity Resolution
+/// Attribute.
+///
+/// One record - address, nonce and tag, space-separated. Empty where this
+/// device is not configured for pairing or has no pairing cache, which the
+/// daemon reports by writing nothing rather than by refusing.
+#[derive(Debug, Clone, Copy)]
+pub struct Dira<'a>(&'a str);
+
+impl<'a> Dira<'a> {
+    /// Read the reply text.
+    pub fn new(text: &'a str) -> Self {
+        Dira(text.trim())
+    }
+
+    /// The device address the attribute belongs to.
+    pub fn address(&self) -> Option<&'a str> {
+        self.field(0)
+    }
+
+    /// The nonce, as a hexdump.
+    pub fn nonce(&self) -> Option<&'a str> {
+        self.field(1)
+    }
+
+    /// The tag, as a hexdump - the nonce keyed with this device's identity
+    /// key, which is what a peer checks with [`validate_dira`].
+    pub fn tag(&self) -> Option<&'a str> {
+        self.field(2)
+    }
+
+    /// True where the daemon reported nothing, which is not configured for
+    /// pairing rather than a failure.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+
+    fn field(&self, index: usize) -> Option<&'a str> {
+        self.0.lines().next()?.split_whitespace().nth(index)
+    }
+}
+
+/// `P2P_GET_DIRA` - this device's own Device Identity Resolution Attribute,
+/// to put in front of a peer that may have paired with it before.
+#[derive(Debug, Clone, Copy)]
+pub struct GetDira;
+
+impl Command for GetDira {
+    type Output<'a> = Dira<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("P2P_GET_DIRA")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Dira<'a>> {
+        Ok(Dira::new(read_text("P2P_GET_DIRA", reply)?))
+    }
+}
+
+/// `P2P_GET_DIRA` - see [`GetDira`].
+pub fn get_dira() -> GetDira {
+    GetDira
+}
+
+/// `P2P_VALIDATE_DIRA <peer> nonce=<hex> tag=<hex>` - check a peer's
+/// identity attribute against the identities this device has stored.
+///
+/// The answer is the stored identity it matched, which is how a peer behind
+/// a randomised address is recognised as one already paired with. No match
+/// is a refusal rather than a zero.
+///
+/// The address is positional and the daemon looks for the space at exactly
+/// offset 17, so it has to be the full colon-separated form - a shortened
+/// one is refused before the parameters are read.
+pub fn validate_dira(peer: &str, nonce: &str, tag: &str) -> ReturnsId<DeviceIdentityId> {
+    ReturnsId::new(format!("P2P_VALIDATE_DIRA {peer} nonce={nonce} tag={tag}"))
+}
+
+/// What an ASP peer may be to this device once provisioning succeeds.
+///
+/// Only these two: the daemon reads `role=` and silently substitutes "no
+/// role" for anything else, including the other [`AutoAccept`] values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionCapability {
+    /// A client of a group this device owns.
+    Client,
+    /// The owner of a group this device joins.
+    GroupOwner,
+}
+
+impl ConnectionCapability {
+    /// The value the daemon reads, in hex.
+    pub fn as_u8(&self) -> u8 {
+        match self {
+            ConnectionCapability::Client => 2,
+            ConnectionCapability::GroupOwner => 4,
+        }
+    }
+}
+
+/// The parameters shared by `P2P_ASP_PROVISION` and its response.
+///
+/// Every field is found with `os_strstr` over the whole command rather than
+/// by tokenising it, which is why [`AspProvision::info`] goes last and
+/// nothing may follow it: the daemon takes everything after `info=` as its
+/// value, and a later parameter would be found *inside* that text.
+#[derive(Debug, Clone, Copy)]
+pub struct AspProvision<'a> {
+    /// The advertisement being provisioned, written as hex.
+    pub advertisement_id: u32,
+    /// The session, written as hex.
+    pub session_id: u32,
+    /// The advertiser's address.
+    pub advertisement_mac: &'a str,
+    /// The session's address.
+    pub session_mac: &'a str,
+    /// The provisioning method, as a WPS configuration method bitmap
+    /// written in hex. Absent means none.
+    pub method: Option<u16>,
+    /// Connection capability transport names in priority order, `UDP` and
+    /// `MAC`, colon-separated. Absent means UDP.
+    pub cpt: Option<&'a str>,
+    /// What the peer should be once provisioned.
+    pub role: Option<ConnectionCapability>,
+    /// Free-form information for the peer. Escaped with
+    /// [`escape_service_info`] and written last.
+    pub info: Option<&'a str>,
+}
+
+impl AspProvision<'_> {
+    /// The parameters, with `status=` where the response command needs one.
+    ///
+    /// Built in one place for both commands because `info=` has to stay
+    /// last: the daemon takes the rest of the command as its value, so a
+    /// field appended after it would be read as part of the text rather
+    /// than as itself.
+    fn format(&self, status: Option<i32>) -> String {
+        // adv_id, session, method and role are read with %x; status is the
+        // one field here read with atoi
+        let mut text = format!(
+            "adv_id={:x} session={:x} adv_mac={} session_mac={}",
+            self.advertisement_id, self.session_id, self.advertisement_mac, self.session_mac
+        );
+        if let Some(method) = self.method {
+            let _ = write!(text, " method={method:x}");
+        }
+        if let Some(cpt) = self.cpt {
+            let _ = write!(text, " cpt={cpt}");
+        }
+        if let Some(role) = self.role {
+            let _ = write!(text, " role={:x}", role.as_u8());
+        }
+        if let Some(status) = status {
+            let _ = write!(text, " status={status}");
+        }
+        if let Some(info) = self.info {
+            let _ = write!(text, " info={}", escape_service_info(info));
+        }
+        text
+    }
+}
+
+impl fmt::Display for AspProvision<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.format(None))
+    }
+}
+
+/// `P2P_ASP_PROVISION <peer> ...` - start ASP provisioning with a peer, as
+/// the seeker.
+///
+/// The address is positional and the daemon checks for a space at exactly
+/// offset 17, so it must be the full colon-separated form.
+pub fn asp_provision(peer: &str, provision: AspProvision<'_>) -> Ok_ {
+    Ok_::new(format!("P2P_ASP_PROVISION {peer} {provision}"))
+}
+
+/// `P2P_ASP_PROVISION_RESP <peer> ... status=<status>` - answer a seeker's
+/// provisioning request, as the advertiser.
+///
+/// `status` is mandatory here and absent from [`asp_provision`]: the
+/// response handler refuses a command without it, having nothing to report.
+/// It is the one field in this command read as decimal rather than hex.
+pub fn asp_provision_resp(peer: &str, provision: AspProvision<'_>, status: i32) -> Ok_ {
+    Ok_::new(format!(
+        "P2P_ASP_PROVISION_RESP {peer} {}",
+        provision.format(Some(status))
+    ))
 }

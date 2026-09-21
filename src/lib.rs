@@ -107,10 +107,12 @@ pub use asynchronous::{
 pub use error::{Error, ParseError, Result};
 pub use event::{Disconnected, Event, EventKind, Priority, SsidTempDisabled, View};
 pub use id::{
-    BootstrapId, BssId, ConfiguratorId, CredId, NdpId, NetworkId, PkexId, PublishId, SubscribeId,
+    BootstrapId, BssId, ConfiguratorId, CredId, DeviceIdentityId, NdpId, NetworkId, PkexId,
+    PublishId, SubscribeId,
 };
 pub use p2p::{
-    Apsd, Asp, AutoAccept, ConcurrencyPreference, FreqRange, Service, ServiceKey, Setting,
+    Apsd, Asp, AspProvision, AutoAccept, ConcurrencyPreference, ConnectionCapability, Dira,
+    FreqRange, PeerAddress, Presence, PresenceRequest, Service, ServiceKey, Setting,
 };
 pub use reply::{
     Bss, BssMask, Cred, DriverFlags, Links, LogLevel, LogSettings, Network, P2pPeer, Pairs,

@@ -145,7 +145,31 @@ failing the command; `escape_service_info` handles that.
 `P2P_GROUP_MEMBER` is the only command that crosses between a peer's two
 addresses. Events and the peer table name a device by its device address;
 the station table of a group this device owns is keyed by the client's
-interface address, and nothing else connects them.
+interface address, and nothing else connects them. `P2P_REMOVE_CLIENT` takes
+either, and has to be told which — `PeerAddress::Interface` writes the
+`iface=` prefix that stops the daemon reading an interface address as a
+device address and finding no such peer.
+
+Every P2P verb the dispatcher matches is covered bar two that exist only
+under `CONFIG_TESTING_OPTIONS`, which export live key material. A few of the
+rest are shaped by their parsers rather than by their meaning:
+
+- `P2P_PRESENCE_REQ` takes two values or four, never one or three: a client
+  says what it would like *and* what it would settle for, and the daemon
+  reads the pairs by walking spaces, so an odd count runs off the end.
+  `PresenceRequest` makes the second half a pair or nothing.
+- `P2P_LO_START` is four positional integers read with one `sscanf` — no
+  names to get wrong, only an order.
+- The ASP provisioning commands find every field with `os_strstr` over the
+  whole command rather than by tokenising it, so `info=` must be last and
+  nothing may follow: a parameter written after it is found *inside* its
+  text. `status=` is required by the response and absent from the request,
+  and is the one field there read as decimal rather than hex.
+- `P2P_VALIDATE_DIRA` checks a peer's identity attribute against the stored
+  ones and answers the identity it matched — how a peer behind a randomised
+  address is recognised as one already paired with. `P2P_GET_DIRA` is the
+  other half; an empty reply means this device is not configured for
+  pairing, which it reports by writing nothing rather than by refusing.
 
 ## DPP (Wi-Fi Easy Connect)
 

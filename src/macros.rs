@@ -478,6 +478,62 @@ macro_rules! for_each_command {
             /// the group's station table is keyed by interface address.
             p2p_group_member(device_address: &str) -> &$lt str =
                 $crate::p2p::group_member(device_address);
+
+            /// Abandon group formation in progress.
+            ///
+            /// Not [`p2p_stop_find`](Self::p2p_stop_find), which ends
+            /// discovery: this drops a negotiation or invitation under way.
+            p2p_cancel() -> () = $crate::p2p::cancel();
+
+            /// Drop discovered peers and stop pending operations.
+            ///
+            /// Advertised services and persistent groups survive: this
+            /// clears what the daemon learned about others.
+            p2p_flush() -> () = $crate::p2p::flush();
+
+            /// Withdraw an authorization a connect with `auth` left waiting.
+            p2p_unauthorize(peer: &str) -> () = $crate::p2p::unauthorize(peer);
+
+            /// Evict a client and stop it rejoining any persistent group.
+            p2p_remove_client(peer: $crate::p2p::PeerAddress<'_>) -> () =
+                $crate::p2p::remove_client(peer);
+
+            /// Forget every stored P2P2 pairing identity.
+            p2p_remove_identity() -> () = $crate::p2p::remove_identity();
+
+            /// Ask the group owner for presence, or cancel a request.
+            p2p_presence_req(request: Option<$crate::p2p::PresenceRequest>) -> () =
+                $crate::p2p::presence_req(request);
+
+            /// Hand the listen state to the driver, so discovery continues
+            /// while the host sleeps.
+            p2p_lo_start(frequency: u32, period: u32, interval: u32, count: u32) -> () =
+                $crate::p2p::lo_start(frequency, period, interval, count);
+
+            /// Take the listen state back from the driver.
+            p2p_lo_stop() -> () = $crate::p2p::lo_stop();
+
+            /// This device's own Device Identity Resolution Attribute.
+            p2p_get_dira() -> Dira<$lt> = $crate::p2p::get_dira();
+
+            /// Check a peer's identity attribute against the identities this
+            /// device has stored, answering the one it matched.
+            p2p_validate_dira(peer: &str, nonce: &str, tag: &str) -> DeviceIdentityId =
+                $crate::p2p::validate_dira(peer, nonce, tag);
+
+            /// Start ASP provisioning with a peer, as the seeker.
+            p2p_asp_provision(peer: &str, provision: $crate::p2p::AspProvision<'_>) -> () =
+                $crate::p2p::asp_provision(peer, provision);
+
+            /// Answer a seeker's provisioning request, as the advertiser.
+            ///
+            /// `status` is required here and absent from
+            /// [`p2p_asp_provision`](Self::p2p_asp_provision).
+            p2p_asp_provision_resp(
+                peer: &str,
+                provision: $crate::p2p::AspProvision<'_>,
+                status: i32
+            ) -> () = $crate::p2p::asp_provision_resp(peer, provision, status);
         }
     };
 }

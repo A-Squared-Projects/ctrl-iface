@@ -61,6 +61,11 @@ ids! {
     PublishId,
     /// A NAN USD subscribe instance, as `NAN_SUBSCRIBE` answers it.
     SubscribeId,
+    /// A stored P2P2 device identity, as `P2P_VALIDATE_DIRA` answers it.
+    ///
+    /// How a peer behind a randomised address is recognised as one already
+    /// paired with.
+    DeviceIdentityId,
     /// A NAN data path, as the daemon's `NAN-NDP-*` events report it.
     ///
     /// Assigned by the initiator, not by this daemon: it arrives in an event
