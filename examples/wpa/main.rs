@@ -378,14 +378,22 @@ fn join_network(
 
     let settings = plan::settings(variant, &ssid, secret, hidden).map_err(describe_refusal)?;
 
+    // SELECT_NETWORK disables every other network, so a join that fails
+    // leaves the daemon with nothing it is allowed to associate to. Note
+    // what was enabled first, to put it back if this does not work
+    let was_enabled = enabled_networks(wpa, buf)?;
+
     // Reuse a network already configured for this name rather than adding a
     // second one the daemon would have to choose between
-    let id = match existing(wpa, buf, &ssid)? {
+    let (id, added) = match existing(wpa, buf, &ssid)? {
         Some(id) => {
             println!("reconfiguring network {id}");
-            id
+            (id, false)
         }
-        None => wpa.add_network(buf).map_err(|error| error.to_string())?,
+        None => (
+            wpa.add_network(buf).map_err(|error| error.to_string())?,
+            true,
+        ),
     };
 
     for (variable, value) in &settings {
@@ -399,7 +407,14 @@ fn join_network(
 
     wpa.select_network(id, buf)
         .map_err(|error| error.to_string())?;
-    watch_join(monitor, events, id, wait)?;
+
+    // A failed join must not be a lockout: selecting this network disabled
+    // every other one, so put them back before reporting why it failed
+    if let Err(problem) = watch_join(monitor, events, id, wait) {
+        restore(wpa, buf, id, added, &was_enabled);
+        return Err(problem);
+    }
+
     // Only once it worked: writing a network that does not associate is a
     // worse outcome than not writing one
     match save {
@@ -439,6 +454,52 @@ fn describe_refusal(refused: plan::Refused) -> String {
         plan::Refused::RawKeyCannotServeSae => {
             String::from("a derived key cannot serve WPA3, which derives its own from the password")
         }
+    }
+}
+
+/// The networks the daemon is currently allowed to associate to.
+fn enabled_networks(wpa: &mut Client, buf: &mut Buf) -> Result<Vec<NetworkId>, String> {
+    let mut enabled = Vec::new();
+    let mut walk = wpa.network_walk();
+    while let Some(page) = walk.next_page(buf).map_err(|error| error.to_string())? {
+        enabled.extend(
+            page.iter()
+                .filter(|network| !network.is_disabled())
+                .map(|network| network.id),
+        );
+    }
+    Ok(enabled)
+}
+
+/// Put the daemon back as it was after a join that did not work.
+///
+/// Without this a failed join is a lockout: the network just configured
+/// cannot associate, and every other one was disabled by selecting it. On a
+/// device reached over the air that is the difference between a failed
+/// command and a lost machine.
+///
+/// Best effort throughout. Each step is reported but none of them replaces
+/// the failure that brought us here, which is what the caller needs to read.
+fn restore(wpa: &mut Client, buf: &mut Buf, id: NetworkId, added: bool, was_enabled: &[NetworkId]) {
+    let plan::Recovery { remove, enable } = plan::recovery(id, added, was_enabled);
+
+    if let Some(id) = remove {
+        match wpa.remove_network(id, buf) {
+            Ok(()) => eprintln!("removed network {id}, which did not associate"),
+            Err(error) => eprintln!("warning: could not remove network {id}: {error}"),
+        }
+    }
+
+    for other in &enable {
+        if let Err(error) = wpa.enable_network(*other, buf) {
+            eprintln!("warning: could not re-enable network {other}: {error}");
+        }
+    }
+    if !enable.is_empty() {
+        eprintln!(
+            "re-enabled {} network(s) that were enabled before",
+            enable.len()
+        );
     }
 }
 
@@ -486,13 +547,14 @@ fn watch_join(
                 if failure.id() != Some(id.0) {
                     continue;
                 }
-                let attempts = failure.auth_failures().unwrap_or(0);
+                let attempts = match failure.auth_failures().unwrap_or(0) {
+                    1 => String::from("after 1 attempt"),
+                    n => format!("after {n} attempts"),
+                };
                 return Err(match failure.reason() {
-                    Some("WRONG_KEY") => {
-                        format!("wrong passphrase (after {attempts} attempts)")
-                    }
+                    Some("WRONG_KEY") => format!("wrong passphrase ({attempts})"),
                     Some("NO_PSK_AVAILABLE") => String::from("no passphrase configured"),
-                    Some(other) => format!("{other} (after {attempts} attempts)"),
+                    Some(other) => format!("{other} ({attempts})"),
                     None => format!("refused: {}", event.params),
                 });
             }

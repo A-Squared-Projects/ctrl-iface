@@ -290,3 +290,52 @@ fn a_wrong_passphrase_is_reported_as_such_rather_than_as_a_timeout() {
     // One attempt, so a typo rather than a systematically refused association
     assert_eq!(failure.auth_failures(), Some(1));
 }
+
+/// Selecting a network disables every other one, so a join that fails has to
+/// put them back or the device is left unable to associate to anything.
+#[test]
+fn a_failed_join_undoes_what_selecting_the_network_did() {
+    use ctrl_iface::NetworkId;
+    use plan::{recovery, Recovery};
+
+    let was_enabled = [NetworkId(0), NetworkId(1)];
+
+    // A network this attempt created goes away with it
+    assert_eq!(
+        recovery(NetworkId(7), true, &was_enabled),
+        Recovery {
+            remove: Some(NetworkId(7)),
+            enable: vec![NetworkId(0), NetworkId(1)],
+        }
+    );
+
+    // One that was already configured keeps its credential, which was there
+    // before this attempt and is not this attempt's to discard
+    assert_eq!(
+        recovery(NetworkId(1), false, &was_enabled),
+        Recovery {
+            remove: None,
+            // And it is not re-enabled, being the one that just failed
+            enable: vec![NetworkId(0)],
+        }
+    );
+
+    // A network that was already disabled stays disabled: this attempt is
+    // not what disabled it
+    assert_eq!(
+        recovery(NetworkId(7), true, &[NetworkId(0)]),
+        Recovery {
+            remove: Some(NetworkId(7)),
+            enable: vec![NetworkId(0)],
+        }
+    );
+
+    // Nothing was enabled, so there is nothing to put back
+    assert_eq!(
+        recovery(NetworkId(7), true, &[]),
+        Recovery {
+            remove: Some(NetworkId(7)),
+            enable: Vec::new()
+        }
+    );
+}

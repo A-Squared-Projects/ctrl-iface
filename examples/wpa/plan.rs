@@ -188,3 +188,38 @@ pub fn settings(
     }
     Ok(settings)
 }
+
+/// What to undo after a join that did not associate.
+///
+/// Selecting a network disables every other one, so a failed join leaves the
+/// daemon with nothing it is allowed to associate to. On a device reached
+/// over the air that is the difference between a failed command and a lost
+/// machine, which is why this is worked out rather than improvised.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Recovery {
+    /// The network to remove, where this attempt is what created it.
+    pub remove: Option<ctrl_iface::NetworkId>,
+    /// The networks to enable again.
+    pub enable: Vec<ctrl_iface::NetworkId>,
+}
+
+/// Decide what to put back.
+///
+/// A network that was already disabled stays disabled: it was not this
+/// attempt that disabled it, and enabling it would be a change nobody asked
+/// for. A network configured before this attempt stays configured, because
+/// removing it would discard a credential that was there first.
+pub fn recovery(
+    id: ctrl_iface::NetworkId,
+    added: bool,
+    was_enabled: &[ctrl_iface::NetworkId],
+) -> Recovery {
+    Recovery {
+        remove: added.then_some(id),
+        enable: was_enabled
+            .iter()
+            .copied()
+            .filter(|other| *other != id)
+            .collect(),
+    }
+}
