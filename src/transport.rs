@@ -14,7 +14,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where wpa_supplicant keeps its per-interface sockets by default, per
 /// `CONFIG_CTRL_IFACE_DIR` in `wpa_cli.c`.
@@ -193,35 +193,63 @@ impl Transport {
     }
 
     /// Send one command. No terminator: the datagram boundary is the frame.
+    ///
+    /// Retries where a signal interrupted the call, for the reason
+    /// [`Transport::receive`] gives.
     pub fn send(&self, command: &str) -> Result<()> {
-        self.socket.send(command.as_bytes())?;
-        Ok(())
+        loop {
+            match self.socket.send(command.as_bytes()) {
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// Receive one datagram into `buf`, returning how many bytes arrived.
+    ///
+    /// A signal arriving mid-wait is not a failure. `set_read_timeout` sets
+    /// `SO_RCVTIMEO`, which makes the receive non-restartable, so *any*
+    /// signal - a job-control stop and continue, a child exiting, a window
+    /// resize - returns `EINTR` rather than resuming. Reporting that to the
+    /// caller would make a caller that does nothing unusual fail whenever the
+    /// shell did something ordinary.
+    ///
+    /// The deadline is kept across retries, so an interrupted wait resumes
+    /// with the time it had left rather than starting again.
     pub fn receive(
         &self,
         buf: &mut Buf,
         timeout: Option<Duration>,
         command: &str,
     ) -> Result<usize> {
-        let wanted = timeout.unwrap_or(self.timeout);
-        self.socket.set_read_timeout(Some(wanted))?;
-        match self.socket.recv(buf.as_mut_slice()) {
-            Ok(len) => Ok(len),
-            // Which of the two arrives depends on the platform, so treat both
-            // as the timeout they are
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
-                Err(Error::Timeout {
+        let deadline = Instant::now() + timeout.unwrap_or(self.timeout);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Timeout {
                     command: command.to_owned(),
-                })
+                });
             }
-            Err(error) => Err(error.into()),
+            self.socket.set_read_timeout(Some(remaining))?;
+
+            match self.socket.recv(buf.as_mut_slice()) {
+                Ok(len) => return Ok(len),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                // Which of the two arrives depends on the platform, so treat
+                // both as the timeout they are
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(Error::Timeout {
+                        command: command.to_owned(),
+                    })
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
     }
 }

@@ -22,9 +22,24 @@ use ctrl_iface::{
     Attached, Buf, Client, Error, EventKind, NetworkId, Security, Ssid, SsidTempDisabled,
 };
 use show::{pad, show};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+
+/// Report progress without ever being able to panic.
+///
+/// Between selecting a network and knowing whether it associated, a panic
+/// would skip the undo that stops a failed join stranding the device - and
+/// `eprintln!` panics on a closed pipe. This drops the line instead, which
+/// is the right trade when the alternative is a lost machine.
+macro_rules! progress {
+    ($($arg:tt)*) => {{
+        let mut err = std::io::stderr();
+        let _ = writeln!(err, $($arg)*);
+        let _ = err.flush();
+    }};
+}
 
 /// How long to wait for the daemon to say a scan finished.
 ///
@@ -169,6 +184,11 @@ struct Join {
     /// survives a restart.
     #[arg(long)]
     save: bool,
+
+    /// Report every event the daemon sends while waiting, not only the ones
+    /// that decide the outcome.
+    #[arg(short, long)]
+    verbose: bool,
 }
 
 fn main() -> ExitCode {
@@ -242,6 +262,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 join.hidden,
                 Duration::from_secs(join.wait),
                 join.save,
+                join.verbose,
             )
         }
     }
@@ -351,6 +372,7 @@ fn join_network(
     hidden: bool,
     wait: Duration,
     save: bool,
+    verbose: bool,
 ) -> Result<(), String> {
     trigger_scan(wpa, monitor, buf, events)?;
 
@@ -425,15 +447,10 @@ fn join_network(
 
     // A failed join must not be a lockout: selecting this network disabled
     // every other one, so put them back before reporting why it failed
-    let notes = match watch_join(monitor, events, id, wait) {
-        Ok(notes) => notes,
-        Err(problem) => {
-            restore(wpa, buf, id, added, &was_enabled);
-            return Err(problem);
-        }
-    };
-    for note in notes {
-        println!("{note}");
+    progress!("selected network {id}; waiting up to {}s", wait.as_secs());
+    if let Err(problem) = watch_join(monitor, events, id, wait, verbose) {
+        restore(wpa, buf, id, added, &was_enabled);
+        return Err(problem);
     }
 
     // Only once it worked: writing a network that does not associate is a
@@ -543,11 +560,8 @@ fn watch_join(
     events: &mut Buf,
     id: NetworkId,
     wait: Duration,
-) -> Result<Vec<String>, String> {
-    // Collected rather than printed. Between selecting the network and
-    // knowing whether it worked, a write to a closed pipe would panic, and a
-    // panic skips the undo that stops a failed join stranding the device
-    let mut notes = Vec::new();
+    verbose: bool,
+) -> Result<(), String> {
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -560,8 +574,8 @@ fn watch_join(
 
         match event.kind() {
             EventKind::CtrlEventConnected => {
-                notes.push(format!("connected: {}", event.params));
-                return Ok(notes);
+                progress!("connected: {}", event.params);
+                return Ok(());
             }
             // The event that says why joining failed. The daemon emits it
             // when it gives up rather than once per attempt, and reason
@@ -584,12 +598,18 @@ fn watch_join(
                 });
             }
             EventKind::CtrlEventNetworkNotFound => {
-                notes.push(String::from("not found yet; the daemon is still looking"));
+                progress!("not found yet; the daemon is still looking");
             }
             EventKind::CtrlEventAssocReject | EventKind::CtrlEventAuthReject => {
-                notes.push(format!("rejected: {}", event.params));
+                progress!("rejected: {}", event.params);
             }
-            _ => continue,
+            // Silence for thirty seconds and then a timeout says nothing
+            // about what the daemon was doing, which is usually plenty
+            other => {
+                if verbose {
+                    progress!("  {} {}", other.as_str(), event.params);
+                }
+            }
         }
     }
     Err(String::from("timed out waiting to associate"))
