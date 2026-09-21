@@ -47,6 +47,9 @@ macro_rules! progress {
 /// to tune this wants `--timeout` on the commands instead.
 const SCAN_WAIT: Duration = Duration::from_secs(20);
 
+/// How long to wait on events before asking the daemon what it is doing.
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// A small wpa_supplicant client.
 #[derive(Debug, Parser)]
 #[command(name = "wpa", version, about, long_about = None)]
@@ -448,7 +451,7 @@ fn join_network(
     // A failed join must not be a lockout: selecting this network disabled
     // every other one, so put them back before reporting why it failed
     progress!("selected network {id}; waiting up to {}s", wait.as_secs());
-    if let Err(problem) = watch_join(monitor, events, id, wait, verbose) {
+    if let Err(problem) = watch_join(wpa, buf, monitor, events, ssid, id, wait, verbose) {
         restore(wpa, buf, id, added, &was_enabled);
         return Err(problem);
     }
@@ -555,64 +558,111 @@ fn existing(wpa: &mut Client, buf: &mut Buf, ssid: &Ssid) -> Result<Option<Netwo
 }
 
 /// Watch the join until it succeeds, fails, or nothing more is said.
+///
+/// Events are watched *and* `STATUS` is polled, because the events are an
+/// optimisation and the status is the truth. A monitor that hears nothing -
+/// for whatever reason - would otherwise have this report a failure for an
+/// association that plainly worked, and then undo a network that is carrying
+/// traffic. Asking the daemon what it is actually doing costs one command a
+/// second and cannot be wrong.
+#[allow(clippy::too_many_arguments)]
 fn watch_join(
+    wpa: &mut Client,
+    buf: &mut Buf,
     monitor: &mut Attached,
     events: &mut Buf,
+    ssid: Ssid,
     id: NetworkId,
     wait: Duration,
     verbose: bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + wait;
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let Some(event) = monitor
-            .next_event(remaining, events)
-            .map_err(|error| error.to_string())?
-        else {
-            continue;
-        };
+    let mut heard_anything = false;
 
-        match event.kind() {
-            EventKind::CtrlEventConnected => {
-                progress!("connected: {}", event.params);
-                return Ok(());
-            }
-            // The event that says why joining failed. The daemon emits it
-            // when it gives up rather than once per attempt, and reason
-            // carries the answer a person needs
-            EventKind::CtrlEventSsidTempDisabled => {
-                let failure =
-                    SsidTempDisabled::from_event(&event).map_err(|error| error.to_string())?;
-                if failure.id() != Some(id.0) {
-                    continue;
+    while Instant::now() < deadline {
+        // Short, so the status below is asked often rather than only once
+        // the whole wait has elapsed
+        let slice = POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now()));
+
+        while let Some(event) = monitor
+            .next_event(slice, events)
+            .map_err(|error| error.to_string())?
+        {
+            heard_anything = true;
+            match event.kind() {
+                EventKind::CtrlEventConnected => {
+                    progress!("connected: {}", event.params);
+                    return Ok(());
                 }
-                let attempts = match failure.auth_failures().unwrap_or(0) {
-                    1 => String::from("after 1 attempt"),
-                    n => format!("after {n} attempts"),
-                };
-                return Err(match failure.reason() {
-                    Some("WRONG_KEY") => format!("wrong passphrase ({attempts})"),
-                    Some("NO_PSK_AVAILABLE") => String::from("no passphrase configured"),
-                    Some(other) => format!("{other} ({attempts})"),
-                    None => format!("refused: {}", event.params),
-                });
-            }
-            EventKind::CtrlEventNetworkNotFound => {
-                progress!("not found yet; the daemon is still looking");
-            }
-            EventKind::CtrlEventAssocReject | EventKind::CtrlEventAuthReject => {
-                progress!("rejected: {}", event.params);
-            }
-            // Silence for thirty seconds and then a timeout says nothing
-            // about what the daemon was doing, which is usually plenty
-            other => {
-                if verbose {
-                    progress!("  {} {}", other.as_str(), event.params);
+                // The event that says why joining failed. The daemon emits
+                // it when it gives up rather than once per attempt
+                EventKind::CtrlEventSsidTempDisabled => {
+                    let failure =
+                        SsidTempDisabled::from_event(&event).map_err(|e| e.to_string())?;
+                    if failure.id() != Some(id.0) {
+                        continue;
+                    }
+                    let attempts = match failure.auth_failures().unwrap_or(0) {
+                        1 => String::from("after 1 attempt"),
+                        n => format!("after {n} attempts"),
+                    };
+                    return Err(match failure.reason() {
+                        Some("WRONG_KEY") => format!("wrong passphrase ({attempts})"),
+                        Some("NO_PSK_AVAILABLE") => String::from("no passphrase configured"),
+                        Some(other) => format!("{other} ({attempts})"),
+                        None => format!("refused: {}", event.params),
+                    });
+                }
+                EventKind::CtrlEventNetworkNotFound => {
+                    progress!("not found yet; the daemon is still looking");
+                }
+                EventKind::CtrlEventAssocReject | EventKind::CtrlEventAuthReject => {
+                    progress!("rejected: {}", event.params);
+                }
+                other => {
+                    if verbose {
+                        progress!("  {} {}", other.as_str(), event.params);
+                    }
                 }
             }
         }
+
+        // No event said so; ask the daemon directly
+        if associated_to(wpa, buf, ssid)? {
+            progress!("associated");
+            if !heard_anything {
+                progress!(
+                    "note: the daemon sent no events at all - the attached \
+                     connection is not receiving them"
+                );
+            }
+            return Ok(());
+        }
     }
-    Err(String::from("timed out waiting to associate"))
+
+    match heard_anything {
+        true => Err(String::from("timed out waiting to associate")),
+        // Distinguishing these matters: one is a network that would not
+        // have us, the other is this client not hearing the answer
+        false => Err(String::from(
+            "timed out, and the daemon sent no events at all - check \
+             `wpa monitor` in another shell; the association itself may have \
+             succeeded, so check `wpa status` before retrying",
+        )),
+    }
+}
+
+/// Whether the daemon is now associated to this network.
+///
+/// The status is what the daemon is actually doing, as against what it said
+/// it was going to do.
+fn associated_to(wpa: &mut Client, buf: &mut Buf, ssid: Ssid) -> Result<bool, String> {
+    let status = wpa.status(buf).map_err(|error| error.to_string())?;
+    if status.wpa_state() != Some("COMPLETED") {
+        return Ok(false);
+    }
+    // Octets, not text: the name here and the name scanned meet as bytes
+    Ok(status.ssid().map_err(|error| error.to_string())? == Some(ssid))
 }
 
 fn forget(wpa: &mut Client, buf: &mut Buf, ssid: Ssid, save: bool) -> Result<(), String> {
