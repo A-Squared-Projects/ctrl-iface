@@ -8,8 +8,8 @@
 use crate::error::{Error, ParseError, Result};
 use crate::id::{CredId, NetworkId};
 use crate::reply::{
-    addressed, Bss, BssMask, Cred, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station,
-    Status, Vars,
+    addressed, Bss, BssMask, Cred, DriverFlags, Links, LogLevel, LogSettings, Network, P2pPeer,
+    PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
 };
 use core::marker::PhantomData;
 use core::str::FromStr;
@@ -983,5 +983,302 @@ impl Command for AddCred {
             command: String::from("ADD_CRED"),
             reply: reply.trim().to_owned(),
         })
+    }
+}
+
+/// A comma-separated list of frequencies in MHz - `GET_PREF_FREQ_LIST`.
+///
+/// Empty where the driver has no preference, which is an answer rather than a
+/// refusal: the daemon writes nothing and returns success.
+#[derive(Debug, Clone, Copy)]
+pub struct Frequencies<'a>(&'a str);
+
+impl<'a> Frequencies<'a> {
+    /// The frequencies, in the driver's order of preference.
+    pub fn iter(&self) -> impl Iterator<Item = Result<u32, ParseError>> + 'a {
+        self.0
+            .split(',')
+            .map(str::trim)
+            .filter(|field| !field.is_empty())
+            .map(|field| {
+                field.parse().map_err(|_| ParseError::Number {
+                    key: "GET_PREF_FREQ_LIST".to_owned(),
+                    value: field.to_owned(),
+                })
+            })
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// Which role `GET_PREF_FREQ_LIST` is being asked about.
+///
+/// The driver's preference differs by role: a group owner and a station on
+/// the same radio are not offered the same channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// An infrastructure station.
+    Station,
+    /// An access point.
+    AccessPoint,
+    /// A P2P group owner.
+    P2pGroupOwner,
+    /// A P2P client.
+    P2pClient,
+    /// An IBSS (ad-hoc) interface.
+    Ibss,
+    /// A TDLS direct link.
+    Tdls,
+}
+
+impl Role {
+    /// The name as the daemon spells it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Role::Station => "STATION",
+            Role::AccessPoint => "AP",
+            Role::P2pGroupOwner => "P2P_GO",
+            Role::P2pClient => "P2P_CLIENT",
+            Role::Ibss => "IBSS",
+            Role::Tdls => "TDLS",
+        }
+    }
+}
+
+/// `GET_PREF_FREQ_LIST <role>` - what the driver would rather use.
+#[derive(Debug, Clone, Copy)]
+pub struct GetPrefFreqList(pub Role);
+
+impl Command for GetPrefFreqList {
+    type Output<'a> = Frequencies<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("GET_PREF_FREQ_LIST {}", self.0.as_str()))
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Frequencies<'a>> {
+        Ok(Frequencies(read_text(&self.to_command(), reply)?))
+    }
+}
+
+/// `DRIVER_FLAGS`, or `DRIVER_FLAGS2` for the second word of them.
+#[derive(Debug, Clone, Copy)]
+pub struct GetDriverFlags {
+    /// Read the second word rather than the first.
+    pub extended: bool,
+}
+
+impl Command for GetDriverFlags {
+    type Output<'a> = DriverFlags<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed(match self.extended {
+            true => "DRIVER_FLAGS2",
+            false => "DRIVER_FLAGS",
+        })
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<DriverFlags<'a>> {
+        Ok(DriverFlags::new(read_text(&self.to_command(), reply)?))
+    }
+}
+
+/// `LOG_LEVEL` with no argument - what the level and timestamping are now.
+#[derive(Debug, Clone, Copy)]
+pub struct GetLogLevel;
+
+impl Command for GetLogLevel {
+    type Output<'a> = LogSettings<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("LOG_LEVEL")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<LogSettings<'a>> {
+        Ok(LogSettings::new(read_text("LOG_LEVEL", reply)?))
+    }
+}
+
+/// `LOG_LEVEL <level> [<timestamp>]` - set the daemon's verbosity.
+#[derive(Debug, Clone, Copy)]
+pub struct SetLogLevel {
+    /// How verbose to be.
+    pub level: LogLevel,
+    /// Whether to timestamp each line. `None` leaves it as it is: the daemon
+    /// reads the two fields separately and ignores an absent second one.
+    pub timestamps: Option<bool>,
+}
+
+impl Command for SetLogLevel {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(match self.timestamps {
+            Some(stamp) => format!("LOG_LEVEL {} {}", self.level, u8::from(stamp)),
+            None => format!("LOG_LEVEL {}", self.level),
+        })
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        classify(&self.to_command(), reply)
+    }
+}
+
+/// `MLO_STATUS` or `MLO_SIGNAL_POLL` - one block per radio link.
+#[derive(Debug, Clone, Copy)]
+pub struct GetLinks {
+    /// `MLO_SIGNAL_POLL` rather than `MLO_STATUS`.
+    pub signal: bool,
+}
+
+impl Command for GetLinks {
+    type Output<'a> = Links<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed(match self.signal {
+            true => "MLO_SIGNAL_POLL",
+            false => "MLO_STATUS",
+        })
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Links<'a>> {
+        // An association over a single link answers FAIL, which is no links
+        // rather than a failure - as SIGNAL_POLL's FAIL is no reading
+        let text = match reply.trim_start().starts_with(REPLY_FAIL) {
+            true => "",
+            false => reply,
+        };
+        Ok(Links::new(
+            text,
+            match self.signal {
+                true => "LINK_ID=",
+                false => "link_id=",
+            },
+        ))
+    }
+}
+
+bitflags::bitflags! {
+    /// Which scans `MAC_RAND_SCAN` applies to.
+    ///
+    /// A set rather than a choice: the daemon ORs the types named in one
+    /// command, and randomising connected scans while leaving PNO alone is a
+    /// deliberate position rather than an oversight.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct Scans: u8 {
+        /// Scans the caller asks for.
+        const SCAN = 0x01;
+        /// Scheduled scans.
+        const SCHED = 0x02;
+        /// Preferred-network-offload scans, run by the driver.
+        const PNO = 0x04;
+    }
+}
+
+/// `MAC_RAND_SCAN` - randomise the address scans are sent from.
+///
+/// The address and mask say which bits are drawn and which are kept, so a
+/// caller that must keep an OUI can. Both absent asks for the daemon's own
+/// default, which fixes only the locally-administered and unicast bits.
+#[derive(Debug, Clone, Copy)]
+pub struct MacRandScan<'a> {
+    /// Which scans to apply it to. Empty is refused by the daemon rather
+    /// than read as all of them.
+    pub scans: Scans,
+    /// False turns randomisation off for those scans.
+    pub enable: bool,
+    /// The address to draw from.
+    pub address: Option<&'a str>,
+    /// Which of its bits are fixed.
+    pub mask: Option<&'a str>,
+}
+
+impl Command for MacRandScan<'_> {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        let mut text = String::from("MAC_RAND_SCAN");
+        for (flag, name) in [
+            (Scans::SCAN, "scan"),
+            (Scans::SCHED, "sched"),
+            (Scans::PNO, "pno"),
+        ] {
+            if self.scans.contains(flag) {
+                text.push(' ');
+                text.push_str(name);
+            }
+        }
+        text.push_str(match self.enable {
+            true => " enable=1",
+            false => " enable=0",
+        });
+        if let Some(address) = self.address {
+            text.push_str(" addr=");
+            text.push_str(address);
+        }
+        if let Some(mask) = self.mask {
+            text.push_str(" mask=");
+            text.push_str(mask);
+        }
+        Cow::Owned(text)
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        classify(&self.to_command(), reply)
+    }
+}
+
+/// `SIGNAL_MONITOR` - ask the driver to report crossings of a signal level.
+///
+/// The daemon refuses this outright while a bgscan module is running, because
+/// both want the same driver event. Zero for both turns monitoring off.
+#[derive(Debug, Clone, Copy)]
+pub struct SignalMonitor {
+    /// dBm: the level to report crossings of.
+    pub threshold: i32,
+    /// dB: how far past the threshold the signal must go before it counts,
+    /// so a signal sitting on the line does not report continuously.
+    pub hysteresis: u32,
+}
+
+impl Command for SignalMonitor {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        // The daemon looks for these two with os_strstr, in upper case
+        Cow::Owned(format!(
+            "SIGNAL_MONITOR THRESHOLD={} HYSTERESIS={}",
+            self.threshold, self.hysteresis
+        ))
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        classify(&self.to_command(), reply)
+    }
+}
+
+/// A command whose reply is a whitespace-separated list.
+#[derive(Debug, Clone)]
+pub struct GetWords(String);
+
+impl GetWords {
+    /// Build it from the command text.
+    pub fn new(text: String) -> Self {
+        GetWords(text)
+    }
+}
+
+impl Command for GetWords {
+    type Output<'a> = Words<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Words<'a>> {
+        Ok(Words(read_text(&self.0, reply)?))
     }
 }

@@ -206,8 +206,177 @@ macro_rules! for_each_command {
             /// Start RSN pre-authentication with a BSSID.
             preauth(bssid: &str) -> () = Ok_(format!("PREAUTH {bssid}"));
 
+            /// Read one global configuration variable.
+            get(variable: &str) -> &$lt str =
+                $crate::command::ReturnsText::new(format!("GET {variable}"));
+
+            /// Every global configuration variable the daemon can print.
+            ///
+            /// Only those with a getter: a write-only variable - a key, a
+            /// password - is absent rather than blank.
+            dump() -> Vars<$lt> = $crate::command::GetVars::new(String::from("DUMP"));
+
+            /// Which interface this connection is talking to.
+            ///
+            /// Worth asking where the socket path came from somewhere other
+            /// than the caller - a discovery pass, a passed-in fd.
+            ifname() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("IFNAME"));
+
+            /// Which interfaces this daemon is managing, one per line.
+            ///
+            /// Global, like [`interfaces`](Self::interfaces), and answering
+            /// the same thing in a different spelling - both exist upstream
+            /// and a given daemon may be old enough to know only one.
+            interface_list() -> Words<$lt> =
+                $crate::command::GetWords::new(String::from("INTERFACE_LIST"));
+
+            /// Reopen the debug log file, so it can be rotated under a
+            /// running daemon.
+            relog() -> () = Ok_(String::from("RELOG"));
+
+            /// Write a line into the daemon's log.
+            ///
+            /// Marks the log where a test or a deployment step began, which
+            /// is the only way to line a daemon's log up against an external
+            /// one.
+            note(text: &str) -> () = Ok_(format!("NOTE {text}"));
+
+            /// Roam to a BSSID within the current ESS.
+            roam(bssid: &str) -> () = Ok_(format!("ROAM {bssid}"));
+
+            /// Re-run association without a fresh scan, using what the
+            /// daemon already knows.
+            reattach() -> () = Ok_(String::from("REATTACH"));
+
+            /// Re-run 802.1X authentication on the current association.
+            reauthenticate() -> () = Ok_(String::from("REAUTHENTICATE"));
+
+            /// Whether the daemon reconnects by itself after a disconnect.
+            ///
+            /// Off leaves a disconnected daemon disconnected until told
+            /// otherwise, which is what a caller driving association itself
+            /// wants.
+            sta_autoconnect(enabled: bool) -> () =
+                Ok_(format!("STA_AUTOCONNECT {}", u8::from(enabled)));
+
+            /// Seconds between scans while looking for a network to join.
+            scan_interval(seconds: u32) -> () = Ok_(format!("SCAN_INTERVAL {seconds}"));
+
+            /// Hand scanning to an autoscan module, as `<module>:<params>` -
+            /// `periodic:10`, `exponential:3:300`.
+            ///
+            /// An empty string stops it. The daemon reads the argument even
+            /// when it is empty, so the trailing space this sends is the
+            /// form it expects rather than an accident.
+            autoscan(params: &str) -> () = Ok_(format!("AUTOSCAN {params}"));
+
+            /// Randomise the address scans are sent from.
+            mac_rand_scan(request: $crate::command::MacRandScan<'_>) -> () = request;
+
+            /// Ask the driver to report crossings of a signal level.
+            signal_monitor(threshold: i32, hysteresis: u32) -> () =
+                $crate::command::SignalMonitor { threshold, hysteresis };
+
+            /// Stop reporting signal level crossings.
+            signal_monitor_off() -> () =
+                $crate::command::SignalMonitor { threshold: 0, hysteresis: 0 };
+
+            /// The driver's packet counters.
+            pktcnt_poll() -> Vars<$lt> =
+                $crate::command::GetVars::new(String::from("PKTCNT_POLL"));
+
+            /// The BSSIDs the daemon is refusing to associate to.
+            bssid_ignore() -> Words<$lt> =
+                $crate::command::GetWords::new(String::from("BSSID_IGNORE"));
+
+            /// Refuse to associate to a BSSID.
+            ///
+            /// Added with the count a repeated failure would have given it,
+            /// so one call is enough to have it skipped.
+            bssid_ignore_add(bssid: &str) -> () = Ok_(format!("BSSID_IGNORE {bssid}"));
+
+            /// Stop refusing any of them.
+            bssid_ignore_clear() -> () = Ok_(String::from("BSSID_IGNORE clear"));
+
+            /// How long a BSS may go unseen before it is dropped, in seconds.
+            bss_expire_age(seconds: u32) -> () = Ok_(format!("BSS_EXPIRE_AGE {seconds}"));
+
+            /// Drop every BSS not seen within this many seconds. Zero empties
+            /// the table.
+            bss_flush(age: u32) -> () = Ok_(format!("BSS_FLUSH {age}"));
+
+            /// Empty the PMKSA cache, so the next association authenticates
+            /// in full.
+            pmksa_flush() -> () = Ok_(String::from("PMKSA_FLUSH"));
+
+            /// The PMKSA entries held for one network, for a caller keeping
+            /// the cache itself.
+            ///
+            /// One entry per line, in the form
+            /// [`pmksa_add`](Self::pmksa_add) reads back: the text is meant
+            /// to be round-tripped rather than taken apart, and doing so
+            /// moves a PMK without this crate reading it.
+            pmksa_get(id: NetworkId) -> &$lt str =
+                $crate::command::ReturnsText::new(format!("PMKSA_GET {id}"));
+
+            /// Put an entry back into the PMKSA cache, as
+            /// [`pmksa_get`](Self::pmksa_get) reported it.
+            pmksa_add(entry: &str) -> () = Ok_(format!("PMKSA_ADD {entry}"));
+
+            /// Discard the ERP keys, so FILS and ERP re-authentication start
+            /// over.
+            erp_flush() -> () = Ok_(String::from("ERP_FLUSH"));
+
+            /// Discard scan results, BSS table, PMKSA cache and pending
+            /// operations.
+            ///
+            /// Configured networks survive: this clears what the daemon has
+            /// learned, not what it was told.
+            flush() -> () = Ok_(String::from("FLUSH"));
+
+            /// Tell the daemon the host is suspending.
+            suspend() -> () = Ok_(String::from("SUSPEND"));
+
+            /// Tell the daemon the host has resumed.
+            resume() -> () = Ok_(String::from("RESUME"));
+
+            /// Draw a fresh random address to use before associating.
+            new_random_mac_address() -> () =
+                Ok_(String::from("NEW_RANDOM_MAC_ADDRESS"));
+
+            /// The frequencies the driver would rather use for a given role.
+            pref_freq_list(role: $crate::command::Role) -> Frequencies<$lt> =
+                $crate::command::GetPrefFreqList(role);
+
+            /// What the driver told the daemon it can do.
+            driver_flags() -> DriverFlags<$lt> =
+                $crate::command::GetDriverFlags { extended: false };
+
+            /// The second word of driver capabilities, for the bits that
+            /// outgrew the first.
+            driver_flags2() -> DriverFlags<$lt> =
+                $crate::command::GetDriverFlags { extended: true };
+
+            /// The links of a multi-link association.
+            ///
+            /// Empty where the association is over a single link, which the
+            /// daemon reports as `FAIL` rather than as no links.
+            mlo_status() -> Links<$lt> = $crate::command::GetLinks { signal: false };
+
+            /// Per-link signal readings for a multi-link association.
+            mlo_signal_poll() -> Links<$lt> = $crate::command::GetLinks { signal: true };
+
+            /// The daemon's debug verbosity, and whether it timestamps.
+            log_level() -> LogSettings<$lt> = $crate::command::GetLogLevel;
+
             /// Set the daemon's debug verbosity.
-            log_level(level: u8) -> () = Ok_(format!("LEVEL {level}"));
+            ///
+            /// `LOG_LEVEL`, which the interface's own documentation still
+            /// calls `LEVEL` - a name no released daemon has ever answered
+            /// to.
+            set_log_level(level: LogLevel, timestamps: Option<bool>) -> () =
+                $crate::command::SetLogLevel { level, timestamps };
 
             /// Set the interface's scanning mode.
             ap_scan(mode: u8) -> () = Ok_(format!("AP_SCAN {mode}"));

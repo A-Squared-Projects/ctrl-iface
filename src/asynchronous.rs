@@ -6,15 +6,15 @@
 //! [`crate::ssid`] would mean the protocol handling had leaked into the I/O.
 
 use crate::command::{
-    AddNetwork, AddressCursor, BssCursor, Command, GetBss, GetCapability, GetInterfaces, GetMib,
-    GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll, GetStation, GetStatus,
-    ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw, Reply, ScanResults, SetNetwork,
-    SetVariable, Which, Words,
+    AddNetwork, AddressCursor, BssCursor, Command, Frequencies, GetBss, GetCapability,
+    GetInterfaces, GetMib, GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll,
+    GetStation, GetStatus, ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw, Reply,
+    ScanResults, SetNetwork, SetVariable, Which, Words,
 };
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event};
 use crate::id::{CredId, NetworkId};
-use crate::reply::{Bss, BssMask, Status};
+use crate::reply::{Bss, BssMask, DriverFlags, Links, LogLevel, LogSettings, Status};
 use crate::reply::{Network, P2pPeer, SignalPoll, Station, Vars};
 use crate::transport::{open_socket, Buf};
 use std::collections::VecDeque;

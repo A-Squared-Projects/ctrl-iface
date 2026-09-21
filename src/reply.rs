@@ -722,3 +722,217 @@ impl<'a> Cred<'a> {
         })
     }
 }
+
+/// How verbose the daemon's own logging is.
+///
+/// A name, not a number: `LOG_LEVEL` prints `debug_level_str` and reads it
+/// back through `str_to_debug_level`, which rejects digits. The ordering is
+/// the daemon's own - `Excessive` is the most verbose and `Error` the least,
+/// and each level includes everything below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LogLevel {
+    /// Everything, including per-frame detail.
+    Excessive,
+    /// Hexdumps of the messages themselves.
+    MsgDump,
+    /// The protocol's own progress.
+    Debug,
+    /// What a daemon reports in normal running.
+    Info,
+    /// Something recoverable went wrong.
+    Warning,
+    /// Something did not.
+    Error,
+}
+
+impl LogLevel {
+    /// The name as the daemon spells it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LogLevel::Excessive => "EXCESSIVE",
+            LogLevel::MsgDump => "MSGDUMP",
+            LogLevel::Debug => "DEBUG",
+            LogLevel::Info => "INFO",
+            LogLevel::Warning => "WARNING",
+            LogLevel::Error => "ERROR",
+        }
+    }
+}
+
+impl core::fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for LogLevel {
+    type Err = ParseError;
+
+    /// The daemon compares case-insensitively, so this does too.
+    fn from_str(text: &str) -> Result<Self, ParseError> {
+        [
+            LogLevel::Excessive,
+            LogLevel::MsgDump,
+            LogLevel::Debug,
+            LogLevel::Info,
+            LogLevel::Warning,
+            LogLevel::Error,
+        ]
+        .into_iter()
+        .find(|level| level.as_str().eq_ignore_ascii_case(text))
+        .ok_or_else(|| ParseError::Value {
+            key: "LOG_LEVEL",
+            value: text.to_owned(),
+        })
+    }
+}
+
+/// The `LOG_LEVEL` reply, when the command is sent with no argument.
+///
+/// `Current level: <name>` and `Timestamp: <0|1>`, colon-separated rather
+/// than `key=value` - the one reply in the interface that spells its fields
+/// this way, which is why it does not go through [`Vars`].
+#[derive(Debug, Clone, Copy)]
+pub struct LogSettings<'a>(&'a str);
+
+impl<'a> LogSettings<'a> {
+    /// Read the reply text.
+    pub fn new(text: &'a str) -> Self {
+        LogSettings(text)
+    }
+
+    /// The level now in force.
+    pub fn level(&self) -> Result<Option<LogLevel>, ParseError> {
+        self.field("Current level")
+            .map(LogLevel::from_str)
+            .transpose()
+    }
+
+    /// Whether each line is timestamped.
+    pub fn timestamps(&self) -> Result<Option<bool>, ParseError> {
+        self.field("Timestamp")
+            .map(|value| match value {
+                "0" => Ok(false),
+                "1" => Ok(true),
+                _ => Err(ParseError::Value {
+                    key: "Timestamp",
+                    value: value.to_owned(),
+                }),
+            })
+            .transpose()
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+
+    fn field(&self, name: &str) -> Option<&'a str> {
+        self.0.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == name).then(|| value.trim())
+        })
+    }
+}
+
+/// The `DRIVER_FLAGS` reply: what the driver told the daemon it can do.
+///
+/// A hexadecimal word followed by one line per bit set in it. The names are
+/// the driver's own capability constants and change between releases, so they
+/// are left as text; the word is the part worth reading as a number.
+#[derive(Debug, Clone, Copy)]
+pub struct DriverFlags<'a>(&'a str);
+
+impl<'a> DriverFlags<'a> {
+    /// Read the reply text.
+    pub fn new(text: &'a str) -> Self {
+        DriverFlags(text)
+    }
+
+    /// The flags as one word.
+    pub fn bits(&self) -> Result<Option<u64>, ParseError> {
+        self.0
+            .lines()
+            .next()
+            .and_then(|line| line.strip_suffix(':'))
+            .map(|digits| {
+                u64::from_str_radix(digits, 16).map_err(|_| ParseError::Number {
+                    key: "DRIVER_FLAGS".to_owned(),
+                    value: digits.to_owned(),
+                })
+            })
+            .transpose()
+    }
+
+    /// One name per bit set, as the daemon spells it.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> {
+        self.0
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    }
+
+    /// Whether a given capability is among them.
+    pub fn contains(&self, name: &str) -> bool {
+        self.names().any(|flag| flag == name)
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// The per-link blocks of an `MLO_STATUS` or `MLO_SIGNAL_POLL` reply.
+///
+/// One association, several radio links: the daemon writes a `key=value`
+/// block per link, back to back in one datagram, each opening with the key
+/// this splits on. [`Vars`] alone would read only the first link's value for
+/// every field, so the split has to happen before the fields are read.
+#[derive(Debug, Clone, Copy)]
+pub struct Links<'a> {
+    text: &'a str,
+    first: &'static str,
+}
+
+impl<'a> Links<'a> {
+    pub(crate) fn new(text: &'a str, first: &'static str) -> Self {
+        Links { text, first }
+    }
+
+    /// One block per link, in the order the daemon wrote them.
+    pub fn iter(&self) -> impl Iterator<Item = Vars<'a>> {
+        split_blocks(self.text, self.first)
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.text
+    }
+}
+
+/// Split a reply into the blocks each `first` line opens.
+///
+/// Anything before the first such line is not a block and is dropped: it
+/// belongs to no link, and guessing which one would be worse than losing it.
+fn split_blocks<'a>(text: &'a str, first: &'static str) -> impl Iterator<Item = Vars<'a>> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with(first) {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    let ends: Vec<usize> = starts
+        .iter()
+        .skip(1)
+        .copied()
+        .chain(core::iter::once(text.len()))
+        .collect();
+    starts
+        .into_iter()
+        .zip(ends)
+        .map(move |(from, to)| Vars::new(&text[from..to]))
+}

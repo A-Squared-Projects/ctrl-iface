@@ -35,6 +35,19 @@ pub enum ParseError {
         #[source]
         source: crate::ssid::TooLong,
     },
+    /// A field held a value outside the vocabulary the daemon reads back.
+    ///
+    /// Distinct from [`ParseError::Number`]: the text is well formed, it is
+    /// simply not one of the names this daemon's own parser accepts, so
+    /// sending it back would be refused.
+    #[error("{key}: {value:?} is not one this crate knows")]
+    Value {
+        /// The field's name on the wire.
+        key: &'static str,
+        /// What arrived in it.
+        value: String,
+    },
+
     /// A typed event view was handed an event of a different name, which would
     /// otherwise read as a payload whose every field is absent.
     #[error("{got} is not {want}")]
