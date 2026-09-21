@@ -8,7 +8,7 @@
 
 use crate::error::ParseError;
 use crate::id::NetworkId;
-use crate::security::Security;
+use crate::security::{Pmf, Security};
 use crate::ssid::Ssid;
 use core::str::FromStr;
 
@@ -60,7 +60,11 @@ impl<'a> Vars<'a> {
     pub(crate) fn hex_num(&self, key: &str) -> Result<Option<u32>, ParseError> {
         self.get(key)
             .map(|value| {
-                u32::from_str_radix(value, 16).map_err(|_| ParseError::Number {
+                // The daemon prints capabilities=0x%04x, and from_str_radix
+                // refuses the prefix it writes
+                let digits = value.strip_prefix("0x").unwrap_or(value);
+                let digits = digits.strip_prefix("0X").unwrap_or(digits);
+                u32::from_str_radix(digits, 16).map_err(|_| ParseError::Number {
                     key: key.to_owned(),
                     value: value.to_owned(),
                 })
@@ -117,6 +121,14 @@ pub fn table(text: &str, columns: usize) -> impl Iterator<Item = Vec<&str>> {
 pub struct Status<'a>(pub Vars<'a>);
 
 impl<'a> Status<'a> {
+    /// Everything the daemon sent, under its own names.
+    ///
+    /// The block is open-ended and partly conditional on how the daemon was
+    /// built, so a field with no accessor here is still readable.
+    pub fn vars(&self) -> Vars<'a> {
+        self.0
+    }
+
     /// The SSID as the octet string the air carried.
     ///
     /// The `ssid` field is printed through `wpa_ssid_txt()` like everything
@@ -134,6 +146,84 @@ impl<'a> Status<'a> {
     /// The BSSID of the current association.
     pub fn bssid(&self) -> Option<&'a str> {
         self.0.get("bssid")
+    }
+
+    /// This interface's own MAC address.
+    pub fn address(&self) -> Option<&'a str> {
+        self.0.get("address")
+    }
+
+    /// The associated network's id, as `LIST_NETWORKS` numbers it.
+    pub fn id(&self) -> Result<Option<NetworkId>, ParseError> {
+        self.0.num("id")
+    }
+
+    /// MHz.
+    pub fn frequency(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("freq")
+    }
+
+    /// `station`, `AP`, `mesh`, `P2P GO`, ...
+    pub fn mode(&self) -> Option<&'a str> {
+        self.0.get("mode")
+    }
+
+    /// The address a configured `ip_address` gave this interface, where the
+    /// daemon is managing one.
+    pub fn ip_address(&self) -> Option<&'a str> {
+        self.0.get("ip_address")
+    }
+
+    /// Whether the SSID was verified, which SAE and OWE can do and an open
+    /// network cannot.
+    pub fn ssid_verified(&self) -> bool {
+        self.0.get("ssid_verified") == Some("1")
+    }
+
+    /// The suite in use, in the configuring vocabulary rather than the one a
+    /// scan result advertises: `SAE`, `WPA-PSK`, `WPA2-PSK+FT-PSK`, ...
+    ///
+    /// This and the three ciphers below reach `STATUS` from the RSN
+    /// supplicant rather than from the control interface itself, so they are
+    /// present only once there is an association to describe.
+    pub fn key_mgmt(&self) -> Option<&'a str> {
+        self.0.get("key_mgmt")
+    }
+
+    /// The pairwise cipher in use, e.g. `CCMP`.
+    pub fn pairwise_cipher(&self) -> Option<&'a str> {
+        self.0.get("pairwise_cipher")
+    }
+
+    /// The group cipher in use.
+    pub fn group_cipher(&self) -> Option<&'a str> {
+        self.0.get("group_cipher")
+    }
+
+    /// The management group cipher, e.g. `BIP`, present where management
+    /// frame protection is in use.
+    pub fn mgmt_group_cipher(&self) -> Option<&'a str> {
+        self.0.get("mgmt_group_cipher")
+    }
+
+    /// Management frame protection, for the association actually in place.
+    ///
+    /// This is the answer scan flags cannot give: wpa_supplicant does not
+    /// print `MFPR`/`MFPC` there, but it does report the state here.
+    /// `None` where the field was absent or held something unexpected.
+    pub fn pmf(&self) -> Option<Pmf> {
+        self.0.get("pmf").and_then(Pmf::from_value)
+    }
+
+    /// The channel width in MHz, as a bare number - unlike
+    /// [`SignalPoll::width`], which spells it `20 MHz`.
+    pub fn channel_width(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("channel_width")
+    }
+
+    /// The Wi-Fi generation in use: 4 for 802.11n, 5 for ac, 6 for ax.
+    pub fn wifi_generation(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("wifi_generation")
     }
 }
 
@@ -328,6 +418,67 @@ impl<'a> Bss<'a> {
     pub fn ie(&self) -> Result<Option<Vec<u8>>, ParseError> {
         self.0.hex_bytes("ie")
     }
+
+    /// The beacon's information elements, from their hexdump.
+    pub fn beacon_ie(&self) -> Result<Option<Vec<u8>>, ParseError> {
+        self.0.hex_bytes("beacon_ie")
+    }
+
+    /// dBm.
+    ///
+    /// Signed because the daemon prints it signed, here and below: reading a
+    /// field more narrowly than it is written turns a value the daemon can
+    /// emit into a parse error.
+    pub fn noise(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("noise")
+    }
+
+    /// Signal-to-noise ratio, in dB.
+    pub fn snr(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("snr")
+    }
+
+    /// Link quality, as the driver scores it.
+    pub fn qual(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("qual")
+    }
+
+    /// Seconds since the daemon last saw this BSS.
+    pub fn age(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("age")
+    }
+
+    /// The beacon interval, in TUs.
+    pub fn beacon_interval(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("beacon_int")
+    }
+
+    /// Estimated throughput, in kbps.
+    pub fn est_throughput(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("est_throughput")
+    }
+
+    /// The BSS timestamp. Printed as decimal, not hex, despite its width.
+    pub fn tsf(&self) -> Result<Option<u64>, ParseError> {
+        self.0.num("tsf")
+    }
+
+    /// The BSS table's update counter when this entry last changed - compare
+    /// across fetches to see whether an entry moved.
+    pub fn update_idx(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("update_idx")
+    }
+
+    /// The AP MLD address, present where the BSS is a link of an 802.11be
+    /// multi-link device.
+    pub fn ap_mld_addr(&self) -> Option<&'a str> {
+        self.0.get("ap_mld_addr")
+    }
+
+    /// The concatenated Wi-Fi Display subelements, from their hexdump.
+    pub fn wfd_subelems(&self) -> Result<Option<Vec<u8>>, ParseError> {
+        self.0.hex_bytes("wfd_subelems")
+    }
 }
 
 /// One row of `LIST_NETWORKS`.
@@ -399,6 +550,11 @@ const INVALID_NOISE: i32 = 9999;
 pub struct SignalPoll<'a>(pub Vars<'a>);
 
 impl<'a> SignalPoll<'a> {
+    /// Everything the daemon sent, under its own names.
+    pub fn vars(&self) -> Vars<'a> {
+        self.0
+    }
+
     /// dBm. `None` for the daemon's -9999, which means "no reading", not a
     /// signal 9999 dB below a milliwatt.
     pub fn rssi(&self) -> Result<Option<i32>, ParseError> {

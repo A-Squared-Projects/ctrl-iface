@@ -81,6 +81,17 @@ pub enum Pmf {
 }
 
 impl Pmf {
+    /// Read the value the daemon reports, as `STATUS` carries it for the
+    /// current association.
+    pub fn from_value(value: &str) -> Option<Self> {
+        match value.trim() {
+            "0" => Some(Pmf::Disabled),
+            "1" => Some(Pmf::Optional),
+            "2" => Some(Pmf::Required),
+            _ => None,
+        }
+    }
+
     /// The value as the daemon spells it.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -99,14 +110,27 @@ impl fmt::Display for Pmf {
 
 /// The protocol names a flag group can start with. WPA2 before WPA, so the
 /// longer one wins where both would match.
+///
+/// wpa_supplicant passes `WPA` for a WPA IE and `WPA2` for an RSNE, except on
+/// a mesh where the RSNE is labelled `RSN`. `OSEN` is kept for the Hotspot
+/// 2.0 OSU case, which this version does not print here.
 const PROTOCOLS: [&str; 4] = ["WPA2", "WPA", "RSN", "OSEN"];
 
 /// Key management names as they appear inside a scan-result flag group, i.e.
 /// what `wpa_supplicant_ie_txt()` prints. Longest first, so `PSK-SHA256` is
 /// not read as `PSK` followed by a cipher called `SHA256`.
+///
+/// Every name that function can print, read from it directly at hostap
+/// `hostap_2_11-2649-gd05533d5`. Note that the fast-transition FILS suites
+/// are hyphenated where the other fast-transition ones take a slash -
+/// `FT-FILS-SHA256` beside `FT/PSK` - which is upstream's spelling and not a
+/// transcription slip here.
+///
+/// `?` is real: the function prints `[WPA2-?]` where it recognises none of
+/// the suites the BSS advertises.
 const SCAN_KEY_MGMT: [&str; 21] = [
-    "FT/FILS-SHA256",
-    "FT/FILS-SHA384",
+    "FT-FILS-SHA256",
+    "FT-FILS-SHA384",
     "EAP-SUITE-B-192",
     "FT/SAE-EXT-KEY",
     "FILS-SHA256",
@@ -278,12 +302,24 @@ impl<'a> Security<'a> {
         self.sae() && !self.psk()
     }
 
-    /// Management frame protection is required, which SAE always implies.
+    /// The flags say management frame protection is required.
+    ///
+    /// False means the flags did not say so, which is not the same as the AP
+    /// not requiring it: wpa_supplicant does not print `MFPR` in scan flags
+    /// at `hostap_2_11-2649-gd05533d5`, and nothing else in the tree does
+    /// either. Treat a false here as "not stated" and read it from the RSNE
+    /// in [`crate::Bss::ie`] where it matters.
+    ///
+    /// SAE requires protection whatever the flags say, so [`Security::sae`]
+    /// already implies it.
     pub fn pmf_required(&self) -> bool {
         self.has_flag("MFPR")
     }
 
-    /// Management frame protection is supported but not insisted on.
+    /// The flags say management frame protection is supported.
+    ///
+    /// Carries the same caveat as [`Security::pmf_required`]: upstream does
+    /// not print `MFPC` here, so false means "not stated".
     pub fn pmf_capable(&self) -> bool {
         self.has_flag("MFPC")
     }

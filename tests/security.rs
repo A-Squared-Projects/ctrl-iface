@@ -161,3 +161,61 @@ fn the_configuring_vocabulary_is_not_the_advertised_one() {
     assert_eq!(Pmf::Optional.as_str(), "1");
     assert_eq!(Pmf::Required.as_str(), "2");
 }
+
+/// Upstream hyphenates the fast-transition FILS suites where it slashes the
+/// others - `FT-FILS-SHA256` beside `FT/PSK`. Spelling them alike leaves a
+/// real BSS classifying as key management this build cannot name.
+#[test]
+fn the_fast_transition_fils_suites_are_spelled_as_upstream_spells_them() {
+    let security = parse("[WPA2-FT-FILS-SHA256-CCMP][ESS]");
+    assert_eq!(security.key_mgmt().collect::<Vec<_>>(), ["FT-FILS-SHA256"]);
+    assert!(!security.is_open());
+
+    let long = parse("[WPA2-FILS-SHA384+FT-FILS-SHA384-GCMP-256][ESS]");
+    assert_eq!(
+        long.key_mgmt().collect::<Vec<_>>(),
+        ["FILS-SHA384", "FT-FILS-SHA384"]
+    );
+}
+
+/// `wpa_supplicant_ie_txt()` prints `[WPA2-?]` where it recognises none of
+/// the suites a BSS advertises.
+#[test]
+fn the_daemons_own_unknown_marker_is_a_suite_not_an_open_network() {
+    let security = parse("[WPA2-?][ESS]");
+    assert_eq!(security.key_mgmt().collect::<Vec<_>>(), ["?"]);
+    assert!(!security.is_open());
+    assert!(!security.psk() && !security.sae() && !security.enterprise());
+}
+
+/// Every name the function can print, so a suite added upstream shows here
+/// as a failure rather than as a network nobody can classify.
+#[test]
+fn every_suite_upstream_prints_is_recognised() {
+    for name in [
+        "DPP",
+        "EAP",
+        "EAP-SHA256",
+        "EAP-SHA384",
+        "EAP-SUITE-B",
+        "EAP-SUITE-B-192",
+        "FILS-SHA256",
+        "FILS-SHA384",
+        "FT-FILS-SHA256",
+        "FT-FILS-SHA384",
+        "FT/EAP",
+        "FT/PSK",
+        "FT/SAE",
+        "FT/SAE-EXT-KEY",
+        "None",
+        "OWE",
+        "PSK",
+        "PSK-SHA256",
+        "SAE",
+        "SAE-EXT-KEY",
+    ] {
+        let flags = format!("[WPA2-{name}-CCMP][ESS]");
+        let found: Vec<&str> = parse(&flags).key_mgmt().collect();
+        assert_eq!(found, [name], "{flags}");
+    }
+}

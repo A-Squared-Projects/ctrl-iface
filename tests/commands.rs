@@ -297,11 +297,146 @@ fn a_real_signal_poll_reply_reads_end_to_end() {
     // no radio could report rather than by leaving the field out
     assert_eq!(signal.noise().unwrap(), None);
     assert!(
-        signal.0.get("NOISE").is_some(),
+        signal.vars().get("NOISE").is_some(),
         "the field is present; the reading is not"
     );
 
     // On a 20 MHz channel the centre is the primary
     assert_eq!(signal.center_frq1().unwrap(), Some(2462));
     assert_eq!(signal.center_frq2().unwrap(), None);
+}
+
+/// `wpa_cli bss 0` on a real device, verbatim.
+const LIVE_BSS: &str = r#"id=68
+bssid=02:00:00:00:0a:00
+freq=2462
+beacon_int=100
+capabilities=0x1011
+qual=0
+noise=-89
+level=-56
+tsf=0000977976218069
+age=11
+ie=00056c61622d61010802040b161224486c03010b2a010432040c1830602d1aac0117ffff0000000000000000000000000000000000000000003d160b000700000000000000000000000000000000000000301c0100000fac040100000fac040300000fac02000fac08000fac0980007f0800000800000000000b05050008127add180050f2020101000003a4000027a4000042435e0062322f00230211004605f3c00100040706474220010d1436032d8700dd07000c4303000000dd3900156d00010100010220ec8106f492bf99e011892430303030303030302d303030302d343030302d383030302d303030303030303030303030
+flags=[WPA2-PSK+SAE+FT/SAE-CCMP][ESS]
+ssid=lab-a
+snr=33
+est_throughput=65000
+update_idx=12
+beacon_ie=00056c61622d61010802040b161224486c03010b32040c1830600706474220010d14230211004605f3c001000436032d8700050400010000301c0100000fac040100000fac040300000fac02000fac08000fac0980002a01042d1aac0117ffff0000000000000000000000000000000000000000003d160b000700000000000000000000000000000000000000007f080000080000000000dd180050f2020101000003a4000027a4000042435e0062322f000b05040008127a200100dd07000c4303000000dd3900156d00010100010220ec8106f492bf99e011892430303030303030302d303030302d343030302d383030302d303030303030303030303030
+"#;
+
+/// `wpa_cli status` on the same device while associated, verbatim.
+const LIVE_STATUS: &str = r#"bssid=02:00:00:00:0b:00
+freq=2462
+ssid=Lab\xec\x99\x80\xec\x9d\xb4\xed\x8c\x8c\xec\x9d\xb4\xe7\x84\xa1\xe7\xb7\x9aNet
+id=0
+mode=station
+wifi_generation=4
+max_nss_rx=1
+max_nss_tx=1
+channel_width=20
+pairwise_cipher=CCMP
+group_cipher=CCMP
+key_mgmt=SAE
+pmf=2
+mgmt_group_cipher=BIP
+sae_group=19
+sae_h2e=0
+sae_pk=0
+wpa_state=COMPLETED
+ip_address=192.0.2.57
+address=02:00:00:00:0c:00
+"#;
+
+#[test]
+fn every_field_a_real_bss_reply_carries_is_readable() {
+    let fake = FakeSupplicant::new("wlan0", replies(vec![("BSS FIRST", LIVE_BSS)])).unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let bss = wpa.bss("FIRST", None, &mut buf).unwrap();
+
+    assert_eq!(bss.id().unwrap(), Some(68));
+    assert_eq!(bss.bssid(), Some("02:00:00:00:0a:00"));
+    assert_eq!(bss.frequency().unwrap(), Some(2462));
+    assert_eq!(bss.signal_level().unwrap(), Some(-56));
+    assert_eq!(bss.noise().unwrap(), Some(-89));
+    assert_eq!(bss.snr().unwrap(), Some(33));
+    assert_eq!(bss.qual().unwrap(), Some(0));
+    assert_eq!(bss.age().unwrap(), Some(11));
+    assert_eq!(bss.beacon_interval().unwrap(), Some(100));
+    assert_eq!(bss.est_throughput().unwrap(), Some(65_000));
+    assert_eq!(bss.update_idx().unwrap(), Some(12));
+    assert_eq!(bss.ssid().unwrap().unwrap().to_str(), Some("lab-a"));
+
+    // Decimal, despite the leading zeros its width gives it
+    assert_eq!(bss.tsf().unwrap(), Some(977_976_218_069));
+
+    // Three suites joined by +, which is what a transition-mode AP with fast
+    // transition advertises
+    let security = bss.security().expect("flags were reported");
+    assert_eq!(
+        security.key_mgmt().collect::<Vec<_>>(),
+        ["PSK", "SAE", "FT/SAE"]
+    );
+    assert!(security.transition_mode());
+
+    // Real information elements, not a fixture's idea of them
+    assert_eq!(bss.ie().unwrap().unwrap().len(), 246);
+    assert_eq!(bss.beacon_ie().unwrap().unwrap().len(), 256);
+
+    // Absent because this AP is not a multi-link device
+    assert_eq!(bss.ap_mld_addr(), None);
+}
+
+/// The daemon prints `capabilities=0x%04x`, and `from_str_radix` refuses the
+/// prefix it writes - so this failed on every real BSS until it was stripped.
+#[test]
+fn the_capability_field_carries_the_prefix_the_daemon_prints() {
+    let fake = FakeSupplicant::new("wlan0", replies(vec![("BSS FIRST", LIVE_BSS)])).unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let bss = wpa.bss("FIRST", None, &mut buf).unwrap();
+    assert_eq!(bss.vars().get("capabilities"), Some("0x1011"));
+    assert_eq!(bss.capabilities().unwrap(), Some(0x1011));
+}
+
+#[test]
+fn a_real_status_reply_reads_end_to_end() {
+    use ctrl_iface::Pmf;
+
+    let fake = FakeSupplicant::new("wlan0", replies(vec![("STATUS", LIVE_STATUS)])).unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let status = wpa.status(&mut buf).unwrap();
+
+    assert_eq!(status.wpa_state(), Some("COMPLETED"));
+    assert_eq!(status.bssid(), Some("02:00:00:00:0b:00"));
+    assert_eq!(status.address(), Some("02:00:00:00:0c:00"));
+    assert_eq!(status.ip_address(), Some("192.0.2.57"));
+    assert_eq!(status.id().unwrap(), Some(NetworkId(0)));
+    assert_eq!(status.frequency().unwrap(), Some(2462));
+    assert_eq!(status.mode(), Some("station"));
+    assert_eq!(status.channel_width().unwrap(), Some(20));
+    assert_eq!(status.wifi_generation().unwrap(), Some(4));
+
+    // Escaped on the wire, and the same octets the scan carried
+    assert_eq!(
+        status.ssid().unwrap().unwrap().to_str(),
+        Some("Lab\u{c640}\u{c774}\u{d30c}\u{c774}\u{7121}\u{7dda}Net")
+    );
+
+    // These reach STATUS from the RSN supplicant rather than the control
+    // interface, which is why they appear only once associated
+    assert_eq!(status.key_mgmt(), Some("SAE"));
+    assert_eq!(status.pairwise_cipher(), Some("CCMP"));
+    assert_eq!(status.group_cipher(), Some("CCMP"));
+    assert_eq!(status.mgmt_group_cipher(), Some("BIP"));
+
+    // The answer scan flags cannot give: SAE associations require protection
+    assert_eq!(status.pmf(), Some(Pmf::Required));
+
+    // Open-ended, so a field with no accessor is still readable
+    assert_eq!(status.vars().get("sae_group"), Some("19"));
+    assert_eq!(status.vars().get("max_nss_rx"), Some("1"));
 }
