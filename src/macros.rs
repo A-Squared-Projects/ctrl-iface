@@ -150,6 +150,71 @@ macro_rules! for_each_command {
 
             /// How many scans a BSS may go unseen before it is dropped.
             bss_expire_count(count: u32) -> () = Ok_(format!("BSS_EXPIRE_COUNT {count}"));
+
+            /// Start P2P device discovery.
+            ///
+            /// Without a duration it runs until stopped or until a connect
+            /// ends it.
+            p2p_find(request: $crate::p2p::Find) -> () = request;
+
+            /// Stop discovery, or any other ongoing P2P operation.
+            p2p_stop_find() -> () = $crate::p2p::stop_find();
+
+            /// Start group formation with a discovered peer.
+            ///
+            /// The reply is the generated PIN where the method asked for one,
+            /// and `OK` otherwise - the daemon's own behaviour rather than
+            /// this crate's choice.
+            p2p_connect(request: $crate::p2p::Connect<'_>) -> &$lt str = request;
+
+            /// Listen-only state, for a number of seconds.
+            p2p_listen(duration: Option<u32>) -> () = $crate::p2p::listen(duration);
+
+            /// Set up a group owner without negotiating - an autonomous GO.
+            p2p_group_add(request: $crate::p2p::GroupAdd) -> () = request;
+
+            /// Terminate a group, by the group interface's name.
+            p2p_group_remove(ifname: &str) -> () = $crate::p2p::group_remove(ifname);
+
+            /// Ask a peer to show or accept a PIN.
+            p2p_prov_disc(peer: &str, method: $crate::p2p::PinRole) -> () =
+                $crate::p2p::prov_disc(peer, method);
+
+            /// The group's passphrase, available only while acting as the
+            /// group owner.
+            p2p_get_passphrase() -> &$lt str = $crate::p2p::get_passphrase();
+
+            /// Invite a peer to join a group, or restart a persistent one.
+            p2p_invite(request: $crate::p2p::Invite<'_>) -> () = request;
+
+            /// Reject a pending negotiation and block the peer from
+            /// connecting or being discovered again.
+            p2p_reject(peer: &str) -> () = $crate::p2p::reject(peer);
+
+            /// Enable extended listen timing, or disable it with `None`.
+            p2p_ext_listen(timing: Option<$crate::p2p::ListenTiming>) -> () =
+                $crate::p2p::ExtListen(timing);
+
+            /// Schedule a service discovery request, answering an identifier
+            /// for the pending query.
+            p2p_serv_disc_req(request: $crate::p2p::ServDiscReq<'_>) -> &$lt str = request;
+
+            /// Cancel a pending query, by the identifier it answered with.
+            p2p_serv_disc_cancel_req(query: &str) -> () =
+                $crate::p2p::serv_disc_cancel_req(query);
+
+            /// Reply to a service discovery query.
+            p2p_serv_disc_resp(request: $crate::p2p::ServDiscResp<'_>) -> () = request;
+
+            /// Say that local services have changed, so peers know their
+            /// cached information may be stale.
+            p2p_service_update() -> () = $crate::p2p::service_update();
+
+            /// Whether an external program answers service discovery
+            /// requests. With false, the default, the daemon rejects each one
+            /// itself.
+            p2p_serv_disc_external(external: bool) -> () =
+                $crate::p2p::serv_disc_external(external);
         }
     };
 }

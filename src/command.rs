@@ -714,15 +714,24 @@ impl Command for ReturnsText {
     }
 
     fn parse<'a>(&self, reply: &'a str) -> Result<&'a str> {
-        let text = reply.trim();
-        if text.starts_with(REPLY_FAIL) || text.starts_with(REPLY_UNKNOWN) {
-            return Err(Error::Refused {
-                command: self.0.clone(),
-                reply: text.to_owned(),
-            });
-        }
-        Ok(text)
+        read_text(&self.0, reply)
     }
+}
+
+/// Read a reply that is data rather than an acknowledgement - a URI, a key, a
+/// PIN, a query identifier.
+///
+/// A refusal is still a refusal: `FAIL` and `UNKNOWN COMMAND` are errors
+/// rather than the text they look like.
+pub fn read_text<'a>(command: &str, reply: &'a str) -> Result<&'a str> {
+    let text = reply.trim();
+    if text.starts_with(REPLY_FAIL) || text.starts_with(REPLY_UNKNOWN) {
+        return Err(Error::Refused {
+            command: command.to_owned(),
+            reply: text.to_owned(),
+        });
+    }
+    Ok(text)
 }
 
 /// A command whose reply is a `variable=value` block.

@@ -81,7 +81,9 @@ pub mod dpp;
 pub mod error;
 pub mod event;
 pub mod id;
+pub mod p2p;
 pub mod reply;
+pub mod security;
 pub mod ssid;
 pub mod transport;
 
@@ -102,5 +104,6 @@ pub use id::{BootstrapId, BssId, ConfiguratorId, NetworkId, PkexId};
 pub use reply::{
     Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
 };
+pub use security::{KeyMgmt, Pmf, Security};
 pub use ssid::{printf_decode, quote, Ssid};
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};

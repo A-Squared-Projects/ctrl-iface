@@ -8,6 +8,7 @@
 
 use crate::error::ParseError;
 use crate::id::NetworkId;
+use crate::security::Security;
 use crate::ssid::Ssid;
 use core::str::FromStr;
 
@@ -153,6 +154,11 @@ pub struct ScanResult<'a> {
 }
 
 impl<'a> ScanResult<'a> {
+    /// What this BSS advertises, read from its flags.
+    pub fn security(&self) -> Security<'a> {
+        Security::parse(self.flags)
+    }
+
     /// The SSID as the octet string the air carried.
     pub fn ssid(&self) -> Result<Ssid, ParseError> {
         Ssid::from_printf(self.ssid_raw).map_err(|source| ParseError::Ssid {
@@ -307,6 +313,15 @@ impl<'a> Bss<'a> {
     /// The flags column, as a scan result spells it.
     pub fn flags(&self) -> Option<&'a str> {
         self.0.get("flags")
+    }
+
+    /// What this BSS advertises, read from its flags.
+    ///
+    /// `None` where flags was not reported, because "not asked for" must not
+    /// read as "open network" - a `Bss` fetched without
+    /// [`BssMask::FLAGS`] knows nothing about its security.
+    pub fn security(&self) -> Option<Security<'a>> {
+        self.flags().map(Security::parse)
     }
 
     /// The probe response / beacon information elements, from their hexdump.

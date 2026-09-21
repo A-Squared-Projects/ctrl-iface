@@ -59,6 +59,61 @@ reply is never interleaved with an event — though one connection works too,
 since an event arriving mid-command is set aside rather than mistaken for the
 reply.
 
+## What an AP offers
+
+The `flags` column of a scan result is a compact spelling of the BSS's
+RSN/WPA information elements. `Security` reads it:
+
+```rust
+for result in wpa.scan_results(&mut buf)?.iter() {
+    let security = result.security();
+    if security.transition_mode() {
+        println!("WPA2 and WPA3 together");
+    } else if security.sae_only() {
+        println!("WPA3 only");
+    } else if security.psk() {
+        println!("WPA2");
+    } else if security.is_open() {
+        println!("open");
+    }
+}
+```
+
+`transition_mode` and `sae_only` distinguish the two ways an AP can present
+SAE, which is the distinction that decides how a network has to be
+configured. A group this crate has never heard of stays in `other_flags()`
+rather than being dropped — and a protocol whose only suite is one it cannot
+name never reads as open, which would be the worst wrong answer the type
+could give.
+
+Two vocabularies are in play and they are not the same. A scan result spells
+WPA2 Personal `PSK`, while the `key_mgmt` variable spells it `WPA-PSK`.
+`Security` reports the first; `KeyMgmt` holds the second, for configuring:
+
+```rust
+if wpa.capability("key_mgmt", false, &mut buf)?.contains(KeyMgmt::Sae.as_str()) {
+    wpa.set_network(id, "key_mgmt", "WPA-PSK SAE", &mut buf)?;
+    wpa.set_network(id, "ieee80211w", Pmf::Optional.as_str(), &mut buf)?;
+}
+```
+
+## Wi-Fi Direct
+
+The P2P commands take the parameters `ctrl_iface.doxygen` documents, typed
+where the document states a range or a closed set:
+
+```rust
+let pin = wpa.p2p_connect(
+    Connect::new(peer, Method::GeneratedPin)
+        .pin_role(PinRole::Display)
+        .go_intent(GoIntent::try_from(7)?),
+    &mut buf,
+)?;
+```
+
+A GO Intent outside 0–15 and an extended-listen timing of zero are both
+refusals the daemon would otherwise only make at run time.
+
 ## DPP (Wi-Fi Easy Connect)
 
 Both daemons implement DPP, and the control interface reports almost none of
