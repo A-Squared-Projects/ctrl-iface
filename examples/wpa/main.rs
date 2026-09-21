@@ -14,12 +14,14 @@
 //! interleaved with an event, and joining can be watched as it happens.
 
 mod plan;
+mod show;
 
 use clap::{Args, Parser, Subcommand};
 use ctrl_iface::event::View;
 use ctrl_iface::{
     Attached, Buf, Client, Error, EventKind, NetworkId, Security, Ssid, SsidTempDisabled,
 };
+use show::{pad, show};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -76,21 +78,6 @@ enum Command {
         #[command(flatten)]
         target: Target,
     },
-}
-
-/// An SSID for a person.
-///
-/// Its text where the octets are UTF-8, and the daemon's own escaping where
-/// they are not - never a lossy rendering, under which two different networks
-/// could look identical.
-fn show(ssid: &Ssid) -> String {
-    if ssid.is_empty() {
-        return String::from("<hidden>");
-    }
-    match ssid.to_str() {
-        Some(text) => text.to_owned(),
-        None => format!("<{}>", ssid.escaped()),
-    }
 }
 
 /// An SSID typed as text.
@@ -306,11 +293,17 @@ fn report(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
     rows.sort_by(|a, b| b.0.cmp(&a.0));
 
     println!(
-        "{:<32} {:>5} {:>7}  {:<18} security",
-        "SSID", "dBm", "MHz", "BSSID"
+        "{} {:>5} {:>7}  {:<18} security",
+        pad("SSID", 32),
+        "dBm",
+        "MHz",
+        "BSSID"
     );
     for (level, name, bssid, what, frequency) in rows {
-        println!("{name:<32} {level:>5} {frequency:>7}  {bssid:<18} {what}");
+        println!(
+            "{} {level:>5} {frequency:>7}  {bssid:<18} {what}",
+            pad(&name, 32)
+        );
     }
     Ok(())
 }

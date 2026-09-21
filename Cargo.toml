@@ -29,6 +29,7 @@ async = ["dep:tokio"]
 [dev-dependencies]
 clap = { version = "4.5.61", features = ["derive", "env"] }
 tokio = { version = "1", features = ["net", "time", "rt", "macros"] }
+unicode-width = "0.2.2"
 
 [package.metadata.docs.rs]
 all-features = true
