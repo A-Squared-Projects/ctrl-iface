@@ -6,10 +6,10 @@
 //! a command added here is available to both without being written twice.
 
 use crate::error::{Error, ParseError, Result};
-use crate::id::NetworkId;
+use crate::id::{CredId, NetworkId};
 use crate::reply::{
-    addressed, Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status,
-    Vars,
+    addressed, Bss, BssMask, Cred, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station,
+    Status, Vars,
 };
 use core::marker::PhantomData;
 use core::str::FromStr;
@@ -754,5 +754,234 @@ impl Command for GetVars {
 
     fn parse<'a>(&self, reply: &'a str) -> Result<Vars<'a>> {
         Ok(Vars::new(reply))
+    }
+}
+
+/// The rows of a `LIST_CREDS` reply.
+#[derive(Debug, Clone, Copy)]
+pub struct Creds<'a>(&'a str);
+
+impl<'a> Creds<'a> {
+    /// One [`Cred`] per row.
+    pub fn iter(&self) -> impl Iterator<Item = Cred<'a>> {
+        Cred::parse(self.0)
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// `LIST_CREDS` - the configured credentials.
+#[derive(Debug, Clone, Copy)]
+pub struct ListCreds;
+
+impl Command for ListCreds {
+    type Output<'a> = Creds<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("LIST_CREDS")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Creds<'a>> {
+        Ok(Creds(reply))
+    }
+}
+
+/// `SET_CRED <id> <variable> <value>`.
+///
+/// The value is used verbatim, quoting included, exactly as
+/// [`SetNetwork`] takes it.
+#[derive(Debug, Clone, Copy)]
+pub struct SetCred<'v> {
+    /// Which credential.
+    pub id: CredId,
+    /// Which variable.
+    pub variable: &'v str,
+    /// Its new value, already in the daemon's spelling.
+    pub value: &'v str,
+}
+
+impl Command for SetCred<'_> {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!(
+            "SET_CRED {} {} {}",
+            self.id, self.variable, self.value
+        ))
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        // A credential holds passwords, so the error names the variable and
+        // not what was put in it
+        classify(&format!("SET_CRED {} {}", self.id, self.variable), reply)
+    }
+}
+
+/// `GET_CRED <id> <variable>`.
+#[derive(Debug, Clone, Copy)]
+pub struct GetCred<'v> {
+    /// Which credential.
+    pub id: CredId,
+    /// Which variable.
+    pub variable: &'v str,
+}
+
+impl Command for GetCred<'_> {
+    type Output<'a> = &'a str;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("GET_CRED {} {}", self.id, self.variable))
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<&'a str> {
+        read_text(&self.to_command(), reply)
+    }
+}
+
+/// `DUP_NETWORK <src> <dst> <variable>` - copy one variable between networks.
+///
+/// Copies the value the daemon holds rather than one the caller has to read
+/// back first, which for a `psk` is the difference between moving a
+/// credential and handling it.
+#[derive(Debug, Clone, Copy)]
+pub struct DupNetwork<'v> {
+    /// The network to copy from.
+    pub from: NetworkId,
+    /// The network to copy to.
+    pub to: NetworkId,
+    /// Which variable.
+    pub variable: &'v str,
+}
+
+impl Command for DupNetwork<'_> {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!(
+            "DUP_NETWORK {} {} {}",
+            self.from, self.to, self.variable
+        ))
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        classify(&self.to_command(), reply)
+    }
+}
+
+/// What kind of interface `INTERFACE_ADD` should create.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfaceKind {
+    /// A station.
+    Station,
+    /// An access point.
+    AccessPoint,
+}
+
+impl InterfaceKind {
+    /// The value as the daemon spells it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            InterfaceKind::Station => "sta",
+            InterfaceKind::AccessPoint => "ap",
+        }
+    }
+}
+
+/// `INTERFACE_ADD` - bring another interface under this daemon.
+///
+/// A *global* command: it goes to the socket wpa_supplicant was given with
+/// `-g`, not to a per-interface one.
+///
+/// The parameters are separated by tabs rather than spaces, which is not
+/// what the command's own help suggests and is the one thing that makes this
+/// fail silently: a space-separated form arrives as a single over-long
+/// interface name. An absent field is an empty one, and trailing absences
+/// are simply left off.
+#[derive(Debug, Clone, Copy)]
+pub struct AddInterface<'a> {
+    /// The interface to add.
+    pub ifname: &'a str,
+    /// Its configuration file.
+    pub confname: Option<&'a str>,
+    /// The driver to use.
+    pub driver: Option<&'a str>,
+    /// Where to put its control socket.
+    pub ctrl_interface: Option<&'a str>,
+    /// Driver parameters.
+    pub driver_param: Option<&'a str>,
+    /// A bridge to attach it to.
+    pub bridge: Option<&'a str>,
+    /// Whether to create the interface rather than adopt an existing one.
+    pub create: Option<&'a str>,
+    /// Station or access point.
+    pub kind: Option<InterfaceKind>,
+}
+
+impl<'a> AddInterface<'a> {
+    /// The interface name, everything else left out.
+    pub fn new(ifname: &'a str) -> Self {
+        AddInterface {
+            ifname,
+            confname: None,
+            driver: None,
+            ctrl_interface: None,
+            driver_param: None,
+            bridge: None,
+            create: None,
+            kind: None,
+        }
+    }
+}
+
+impl Command for AddInterface<'_> {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        let kind = self.kind.map(|kind| kind.as_str());
+        let fields = [
+            Some(self.ifname),
+            self.confname,
+            self.driver,
+            self.ctrl_interface,
+            self.driver_param,
+            self.bridge,
+            self.create,
+            kind,
+        ];
+        // Everything up to the last field that was given; the daemon stops
+        // reading at the first missing tab, so trailing gaps cost nothing
+        let last = fields.iter().rposition(Option::is_some).unwrap_or(0);
+        let joined = fields[..=last]
+            .iter()
+            .map(|field| field.unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\t");
+        Cow::Owned(format!("INTERFACE_ADD {joined}"))
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        classify(&format!("INTERFACE_ADD {}", self.ifname), reply)
+    }
+}
+
+/// `ADD_CRED` - create a new, empty credential.
+#[derive(Debug, Clone, Copy)]
+pub struct AddCred;
+
+impl Command for AddCred {
+    type Output<'a> = CredId;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("ADD_CRED")
+    }
+
+    fn parse(&self, reply: &str) -> Result<CredId> {
+        reply.trim().parse().map_err(|_| Error::Refused {
+            command: String::from("ADD_CRED"),
+            reply: reply.trim().to_owned(),
+        })
     }
 }

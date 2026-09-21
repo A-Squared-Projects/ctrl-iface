@@ -473,3 +473,115 @@ fn the_daemons_own_way_back_is_one_command() {
         ]
     );
 }
+
+#[test]
+fn credentials_are_numbered_apart_from_networks() {
+    use ctrl_iface::command::{GetCred, SetCred};
+    use ctrl_iface::CredId;
+
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("ADD_CRED", "0\n"),
+            ("SET_CRED 0 realm \"example.com\"", "OK\n"),
+            ("GET_CRED 0 realm", "example.com\n"),
+            (
+                "LIST_CREDS",
+                "cred id / realm / username / domain / imsi\n\
+                 0\texample.com\tuser\texample.com\t\n\
+                 1\t\t\t\t232010000000000\n",
+            ),
+            ("REMOVE_CRED 0", "OK\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let id = wpa.add_cred(&mut buf).unwrap();
+    assert_eq!(id, CredId(0));
+
+    wpa.set_cred(
+        SetCred {
+            id,
+            variable: "realm",
+            value: "\"example.com\"",
+        },
+        &mut buf,
+    )
+    .unwrap();
+    assert_eq!(wpa.get_cred(id, "realm", &mut buf).unwrap(), "example.com");
+
+    let creds = wpa.list_creds(&mut buf).unwrap();
+    let rows: Vec<_> = creds.iter().collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].realm, "example.com");
+    assert_eq!(rows[0].username, "user");
+    // A SIM credential has no realm or username, only an IMSI
+    assert_eq!(rows[1].id, CredId(1));
+    assert_eq!(rows[1].imsi, "232010000000000");
+    assert_eq!(rows[1].realm, "");
+
+    wpa.remove_cred(id, &mut buf).unwrap();
+    let _ = GetCred {
+        id,
+        variable: "realm",
+    };
+}
+
+/// The parameters are separated by tabs, not spaces. A space-separated form
+/// reaches the daemon as one over-long interface name and is refused, which
+/// the command's own help does not hint at.
+#[test]
+fn adding_an_interface_separates_its_fields_with_tabs() {
+    use ctrl_iface::{AddInterface, Command, InterfaceKind};
+
+    let bare = AddInterface::new("wlan1");
+    assert_eq!(bare.to_command(), "INTERFACE_ADD wlan1");
+
+    let full = AddInterface {
+        confname: Some("/etc/wpa_supplicant/wlan1.conf"),
+        driver: Some("nl80211"),
+        ctrl_interface: Some("/var/run/wpa_supplicant"),
+        kind: Some(InterfaceKind::AccessPoint),
+        ..AddInterface::new("wlan1")
+    };
+    assert_eq!(
+        full.to_command(),
+        "INTERFACE_ADD wlan1\t/etc/wpa_supplicant/wlan1.conf\tnl80211\t\
+         /var/run/wpa_supplicant\t\t\t\tap"
+    );
+
+    // A gap in the middle is an empty field; trailing gaps are left off
+    let gapped = AddInterface {
+        driver: Some("nl80211"),
+        ..AddInterface::new("wlan1")
+    };
+    assert_eq!(gapped.to_command(), "INTERFACE_ADD wlan1\t\tnl80211");
+}
+
+#[test]
+fn a_variable_is_copied_between_networks_without_being_read() {
+    use ctrl_iface::command::DupNetwork;
+
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("DUP_NETWORK 0 1 psk", "OK\n"),
+            ("ABORT_SCAN", "OK\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    // The daemon copies what it holds, so the secret never reaches here
+    wpa.dup_network(
+        DupNetwork {
+            from: NetworkId(0),
+            to: NetworkId(1),
+            variable: "psk",
+        },
+        &mut buf,
+    )
+    .unwrap();
+    wpa.abort_scan(&mut buf).unwrap();
+}

@@ -45,6 +45,12 @@ ids! {
     ///
     /// Not a BSSID: this is the table index the `BSS` command walks on.
     BssId,
+    /// A configured credential, as `LIST_CREDS` and `SET_CRED` number them.
+    ///
+    /// Distinct from a [`NetworkId`]: credentials are the Interworking and
+    /// Hotspot 2.0 side, matched against what an AP advertises rather than
+    /// against a name, and the two are numbered separately.
+    CredId,
     /// A DPP Configurator.
     ConfiguratorId,
     /// A DPP bootstrapping key.

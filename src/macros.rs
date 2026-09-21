@@ -94,7 +94,52 @@ macro_rules! for_each_command {
                 GetP2pPeer(Which::Address(address));
 
             /// Ask the daemon to scan.
+            ///
+            /// Refused with `FAIL-BUSY` where one is already running, which
+            /// is not a failure so much as an answer.
             scan() -> () = Ok_(String::from("SCAN"));
+
+            /// Abort a scan already in progress.
+            abort_scan() -> () = Ok_(String::from("ABORT_SCAN"));
+
+            /// Copy one variable from one configured network to another.
+            ///
+            /// The daemon copies the value it holds, so a secret moves
+            /// without this crate or its caller ever reading it.
+            dup_network(request: $crate::command::DupNetwork<'_>) -> () = request;
+
+            /// The configured credentials.
+            ///
+            /// Interworking and Hotspot 2.0: matched against what an AP
+            /// advertises rather than against a name, which is why they are
+            /// numbered separately from networks.
+            list_creds() -> $crate::command::Creds<$lt> = $crate::command::ListCreds;
+
+            /// Create a new, empty credential.
+            add_cred() -> CredId = $crate::command::AddCred;
+
+            /// Remove a credential.
+            remove_cred(id: CredId) -> () = Ok_(format!("REMOVE_CRED {id}"));
+
+            /// Remove every credential.
+            remove_all_creds() -> () = Ok_(String::from("REMOVE_CRED all"));
+
+            /// Set one credential variable.
+            set_cred(request: $crate::command::SetCred<'_>) -> () = request;
+
+            /// Read one credential variable.
+            get_cred(id: CredId, variable: &str) -> &$lt str =
+                $crate::command::GetCred { id, variable };
+
+            /// Bring another interface under this daemon.
+            ///
+            /// A global command: send it to the socket wpa_supplicant was
+            /// given with `-g`, not to a per-interface one.
+            add_interface(request: $crate::command::AddInterface<'_>) -> () = request;
+
+            /// Remove an interface from this daemon. Global, like the above.
+            remove_interface(ifname: &str) -> () =
+                Ok_(format!("INTERFACE_REMOVE {ifname}"));
 
             /// Disconnect and stay disconnected until told otherwise.
             disconnect() -> () = Ok_(String::from("DISCONNECT"));

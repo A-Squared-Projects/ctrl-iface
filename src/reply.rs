@@ -7,7 +7,7 @@
 //! present but not in the daemon's own format.
 
 use crate::error::ParseError;
-use crate::id::NetworkId;
+use crate::id::{CredId, NetworkId};
 use crate::security::{Pmf, Security};
 use crate::ssid::Ssid;
 use core::str::FromStr;
@@ -683,6 +683,41 @@ impl<'a> PmksaEntry<'a> {
                 pmkid: row[2],
                 expiration: row[3].parse().ok()?,
                 opportunistic: row[4].parse().ok()?,
+            })
+        })
+    }
+}
+
+/// One row of `LIST_CREDS`.
+///
+/// A credential is matched against what an access point advertises - a realm
+/// it can authenticate against, a domain it belongs to, an IMSI it serves -
+/// rather than against a name, which is what makes it a different thing from
+/// a network and not just a network with more fields.
+#[derive(Debug, Clone, Copy)]
+pub struct Cred<'a> {
+    /// The credential's id.
+    pub id: CredId,
+    /// The realm it authenticates against.
+    pub realm: &'a str,
+    /// The username, where it has one.
+    pub username: &'a str,
+    /// The home domain.
+    pub domain: &'a str,
+    /// The IMSI, for a SIM credential.
+    pub imsi: &'a str,
+}
+
+impl<'a> Cred<'a> {
+    /// Read every row of a `LIST_CREDS` reply.
+    pub fn parse(text: &'a str) -> impl Iterator<Item = Cred<'a>> {
+        table(text, 5).filter_map(|row| {
+            Some(Cred {
+                id: row[0].parse().ok()?,
+                realm: row[1],
+                username: row[2],
+                domain: row[3],
+                imsi: row[4],
             })
         })
     }

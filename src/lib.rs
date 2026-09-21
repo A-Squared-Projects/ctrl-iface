@@ -90,7 +90,7 @@ pub mod transport;
 pub use client::{
     AttachError, Attached, BssWalk, Builder, Client, NetworkWalk, P2pPeerWalk, StationWalk,
 };
-pub use command::{Command, Reply, ScanResults};
+pub use command::{AddInterface, Command, InterfaceKind, Reply, ScanResults};
 pub use dpp::{Credential, DppConf, DppTx, DppTxStatus, OperatingChannel, Params, Psk};
 
 #[cfg(feature = "async")]
@@ -100,9 +100,9 @@ pub use asynchronous::{
 };
 pub use error::{Error, ParseError, Result};
 pub use event::{Disconnected, Event, EventKind, Priority, SsidTempDisabled, View};
-pub use id::{BootstrapId, BssId, ConfiguratorId, NetworkId, PkexId};
+pub use id::{BootstrapId, BssId, ConfiguratorId, CredId, NetworkId, PkexId};
 pub use reply::{
-    Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
+    Bss, BssMask, Cred, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
 };
 pub use security::{KeyMgmt, Pmf, Security};
 pub use ssid::{
