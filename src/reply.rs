@@ -936,3 +936,43 @@ fn split_blocks<'a>(text: &'a str, first: &'static str) -> impl Iterator<Item = 
         .zip(ends)
         .map(move |(from, to)| Vars::new(&text[from..to]))
 }
+
+/// A run of `key=value` pairs on a single line, whitespace-separated.
+///
+/// Distinct from [`Vars`], which reads one pair per line: `NAN_STATUS` writes
+/// a peer or a service as several pairs on one line, so the line is the
+/// record and the newline is the separator between records rather than
+/// between fields.
+#[derive(Debug, Clone, Copy)]
+pub struct Pairs<'a>(&'a str);
+
+impl<'a> Pairs<'a> {
+    /// Read one line's pairs.
+    pub fn new(line: &'a str) -> Self {
+        Pairs(line.trim())
+    }
+
+    /// Every pair, in the order the daemon wrote them.
+    pub fn iter(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.0
+            .split_whitespace()
+            .filter_map(|field| field.split_once('='))
+    }
+
+    /// One field's value, or `None` where the daemon did not write it.
+    pub fn get(&self, key: &str) -> Option<&'a str> {
+        self.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+    }
+
+    /// The line, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// The lines of a reply that open with a given key, each read as [`Pairs`].
+pub(crate) fn records<'a>(text: &'a str, key: &'static str) -> impl Iterator<Item = Pairs<'a>> {
+    text.lines()
+        .filter(move |line| line.starts_with(key))
+        .map(Pairs::new)
+}

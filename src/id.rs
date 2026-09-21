@@ -57,4 +57,13 @@ ids! {
     BootstrapId,
     /// A DPP PKEX exchange.
     PkexId,
+    /// A NAN USD publish instance, as `NAN_PUBLISH` answers it.
+    PublishId,
+    /// A NAN USD subscribe instance, as `NAN_SUBSCRIBE` answers it.
+    SubscribeId,
+    /// A NAN data path, as the daemon's `NAN-NDP-*` events report it.
+    ///
+    /// Assigned by the initiator, not by this daemon: it arrives in an event
+    /// and goes back out in `NAN_NDP_RESPONSE` and `NAN_NDP_TERMINATE`.
+    NdpId,
 }

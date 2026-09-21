@@ -153,6 +153,43 @@ rounded to a neighbour: a peer announces on the channel its own URI names, so
 a listener anywhere else hears nothing — indistinguishable from a peer that
 never announced.
 
+## NAN (Neighbor Awareness Networking)
+
+Two features under one prefix, which is why a daemon can answer some of these
+and `UNKNOWN COMMAND` to the rest. `CONFIG_NAN_USD` builds Unsynchronized
+Service Discovery — publish a service, subscribe to one, send a follow-up —
+and needs no cluster; `CONFIG_NAN` adds joining a cluster, data paths and
+pairing. All 25 verbs the dispatcher matches are here.
+
+```rust
+use ctrl_iface::nan::{self, Publish, Subscribe};
+
+let id = wpa.send(nan::publish(&Publish::new("_chat").ttl(60).build()), &mut buf)?;
+let found = wpa.send(nan::subscribe(&Subscribe::new("_chat").active().build()), &mut buf)?;
+```
+
+Like DPP these are values sent with `send` rather than methods, because the
+parameter sets are large and mostly optional. Unlike DPP, the daemon here
+*refuses* a token it does not recognise and fails the whole command, so the
+builders emit only spellings its parser matches. Three are easy to get wrong
+by hand:
+
+- `p2p=1`, `solicited=0`, `fsd=0` and the rest of that group are compared as
+  whole tokens, so `p2p=0` is not "off" — it is an invalid parameter. They are
+  present-or-absent here (`.p2p()`, `.no_solicited()`), not booleans.
+- `pairing_setup_info=` is found by searching the whole command and takes
+  *everything after it* as its value, so anything placed after it is eaten.
+  It is set by `build_with_pairing_setup_info`, which nothing can follow.
+- `NAN_PUBLISH_STOP_LISTEN` spells its argument `id=`, alone among the
+  instance commands.
+
+`NAN_STATUS` puts three shapes in one datagram: the cluster's fields one per
+line, then a line per peer and a line per service carrying several pairs each.
+`Vars` would read `peer=02:00:.. paired=1` as one field whose value happens to
+contain spaces, so the per-line records are read as `Pairs`. A daemon with NAN
+not started answers `FAIL`, which is a state rather than an error — `started()`
+reads it back as false.
+
 ## Async
 
 The `async` feature adds `AsyncClient`, a tokio driver over the same commands,

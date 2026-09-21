@@ -209,39 +209,10 @@ impl fmt::Display for OperatingChannel {
     }
 }
 
-/// The `key=value` parameters most DPP commands take.
-///
-/// Values are used verbatim: a key, an SSID hexdump or a passphrase hexdump
-/// means exactly what its bytes say, and quoting or case-folding one would
-/// corrupt it.
-#[derive(Debug, Clone, Default)]
-pub struct Params(String);
+pub use crate::params::Params;
 
+/// The DPP-specific parameters, on the shared [`Params`] builder.
 impl Params {
-    /// No parameters.
-    pub fn new() -> Self {
-        Params::default()
-    }
-
-    /// Add one parameter.
-    pub fn set(mut self, key: &str, value: impl fmt::Display) -> Self {
-        if !self.0.is_empty() {
-            self.0.push(' ');
-        }
-        self.0.push_str(key);
-        self.0.push('=');
-        let _ = fmt::Write::write_fmt(&mut self.0, format_args!("{value}"));
-        self
-    }
-
-    /// Add one parameter if there is a value for it.
-    pub fn maybe(self, key: &str, value: Option<impl fmt::Display>) -> Self {
-        match value {
-            Some(value) => self.set(key, value),
-            None => self,
-        }
-    }
-
     /// Describe the network to hand over: `conf=`, `ssid=` and the secret.
     ///
     /// The three parameters easiest to get wrong, and the ones the control
@@ -260,30 +231,6 @@ impl Params {
             Credential::Passphrase(pass) => params.set("pass", hex_field(pass)?),
             Credential::Psk(psk) => params.set("psk", psk),
         })
-    }
-
-    /// The parameters as they go on the wire.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// True when nothing has been set.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The command text: a verb, then these parameters if there are any.
-    pub fn command(&self, verb: &str) -> String {
-        match self.0.is_empty() {
-            true => verb.to_owned(),
-            false => format!("{verb} {}", self.0),
-        }
-    }
-}
-
-impl fmt::Display for Params {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
     }
 }
 
