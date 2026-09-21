@@ -282,3 +282,50 @@ pub(crate) fn connect(socket: &UnixDatagram, path: &Path) -> io::Result<()> {
     }
     socket.connect(path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `finish` replaces non-UTF-8 bytes in place and retries, so its
+    /// termination rests on every replacement making progress. Hammer it with
+    /// bytes designed to produce truncated and invalid sequences.
+    #[test]
+    fn decoding_arbitrary_bytes_terminates_and_yields_text() {
+        let mut state = 0x243F_6A88_85A3_08D3u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let mut buf = Buf::new();
+        for _ in 0..20_000 {
+            let len = (next() % 64) as usize;
+            let bytes: Vec<u8> = (0..len)
+                .map(|_| match next() % 4 {
+                    // Lead bytes and continuation bytes on their own, which
+                    // is where truncated sequences come from
+                    0 => 0xC0 | (next() % 0x20) as u8,
+                    1 => 0x80 | (next() % 0x40) as u8,
+                    2 => 0xF0 | (next() % 0x08) as u8,
+                    _ => (next() % 0x80) as u8,
+                })
+                .collect();
+
+            let written = buf.fill(&bytes);
+            assert_eq!(written, bytes.len());
+            let text = buf.finish(written);
+            // It always produces text, and never more bytes than it was given
+            assert!(text.len() <= bytes.len());
+        }
+    }
+
+    #[test]
+    fn a_datagram_larger_than_the_buffer_is_truncated_not_refused() {
+        let mut buf = Buf::new();
+        let huge = vec![b'a'; RECV_BUFFER * 2];
+        assert_eq!(buf.fill(&huge), RECV_BUFFER);
+    }
+}
