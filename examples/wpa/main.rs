@@ -50,6 +50,13 @@ const SCAN_WAIT: Duration = Duration::from_secs(20);
 /// How long to wait on events before asking the daemon what it is doing.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// How long to wait where a scan was already running.
+///
+/// Short, because the event may already have been sent to whoever asked for
+/// that scan before this connection attached, and the results are cached
+/// either way.
+const BUSY_SCAN_WAIT: Duration = Duration::from_secs(3);
+
 /// A small wpa_supplicant client.
 #[derive(Debug, Parser)]
 #[command(name = "wpa", version, about, long_about = None)]
@@ -292,16 +299,20 @@ fn trigger_scan(
     buf: &mut Buf,
     events: &mut Buf,
 ) -> Result<(), String> {
-    match wpa.scan(buf) {
-        Ok(()) => {}
-        // FAIL-BUSY: a scan is already running, which is what we wanted
+    // A scan already in flight may have finished before this connection
+    // attached, in which case its results are cached and its event is gone.
+    // Waiting the full time for an event that already happened is the one
+    // way this command reliably wastes twenty seconds
+    let busy = match wpa.scan(buf) {
+        Ok(()) => false,
         Err(Error::Refused { reply, .. }) if reply.starts_with("FAIL-BUSY") => {
-            eprintln!("a scan is already running; waiting for it");
+            progress!("a scan is already running");
+            true
         }
         Err(error) => return Err(error.to_string()),
-    }
+    };
 
-    let deadline = Instant::now() + SCAN_WAIT;
+    let deadline = Instant::now() + if busy { BUSY_SCAN_WAIT } else { SCAN_WAIT };
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Some(event) = monitor
@@ -316,7 +327,12 @@ fn trigger_scan(
             _ => continue,
         }
     }
-    eprintln!("warning: no scan-results event; reporting what is cached");
+    // Not a warning where a scan was already running: its event may simply
+    // predate this connection
+    match busy {
+        true => progress!("using the cached results"),
+        false => progress!("warning: no scan-results event; using what is cached"),
+    }
     Ok(())
 }
 
@@ -418,6 +434,10 @@ fn join_network(
 
     let settings = plan::settings(variant, &ssid, secret, hidden).map_err(describe_refusal)?;
 
+    // Already on it? Then selecting it gives the daemon nothing to do, and
+    // hearing no events afterwards is the right answer rather than a fault
+    let already = associated_to(wpa, buf, ssid)?;
+
     // SELECT_NETWORK disables every other network, so a join that fails
     // leaves the daemon with nothing it is allowed to associate to. Note
     // what was enabled first, to put it back if this does not work
@@ -451,7 +471,7 @@ fn join_network(
     // A failed join must not be a lockout: selecting this network disabled
     // every other one, so put them back before reporting why it failed
     progress!("selected network {id}; waiting up to {}s", wait.as_secs());
-    if let Err(problem) = watch_join(wpa, buf, monitor, events, ssid, id, wait, verbose) {
+    if let Err(problem) = watch_join(wpa, buf, monitor, events, ssid, id, wait, verbose, already) {
         restore(wpa, buf, id, added, &was_enabled);
         return Err(problem);
     }
@@ -575,6 +595,7 @@ fn watch_join(
     id: NetworkId,
     wait: Duration,
     verbose: bool,
+    already: bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + wait;
     let mut heard_anything = false;
@@ -629,12 +650,19 @@ fn watch_join(
 
         // No event said so; ask the daemon directly
         if associated_to(wpa, buf, ssid)? {
-            progress!("associated");
-            if !heard_anything {
-                progress!(
-                    "note: the daemon sent no events at all - the attached \
-                     connection is not receiving them"
-                );
+            if already {
+                // Selecting the network it is already on gives the daemon
+                // nothing to do, so hearing nothing is the correct outcome
+                // rather than a symptom
+                progress!("already associated; nothing to wait for");
+            } else {
+                progress!("associated");
+                if !heard_anything {
+                    progress!(
+                        "note: it associated but sent no event saying so - \
+                         the attached connection may not be receiving them"
+                    );
+                }
             }
             return Ok(());
         }
@@ -642,12 +670,13 @@ fn watch_join(
 
     match heard_anything {
         true => Err(String::from("timed out waiting to associate")),
-        // Distinguishing these matters: one is a network that would not
-        // have us, the other is this client not hearing the answer
+        // Distinguishing these matters: one is a network that would not have
+        // us, the other is this client not hearing the answer. The status was
+        // polled throughout, so this really is not associated either way
         false => Err(String::from(
-            "timed out, and the daemon sent no events at all - check \
-             `wpa monitor` in another shell; the association itself may have \
-             succeeded, so check `wpa status` before retrying",
+            "timed out having heard no events at all - the attached \
+             connection may not be receiving them; `wpa monitor` in another \
+             shell during a scan will say which",
         )),
     }
 }
