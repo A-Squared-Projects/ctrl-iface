@@ -70,23 +70,35 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[macro_use]
+mod macros;
+
 #[cfg(feature = "async")]
 pub mod asynchronous;
 pub mod client;
 pub mod command;
 pub mod error;
 pub mod event;
+pub mod id;
 pub mod reply;
 pub mod ssid;
 pub mod transport;
 
-pub use client::{AttachError, Attached, BssWalk, Builder, Client};
+pub use client::{
+    AttachError, Attached, BssWalk, Builder, Client, NetworkWalk, P2pPeerWalk, StationWalk,
+};
 pub use command::{Command, Reply, ScanResults};
 
 #[cfg(feature = "async")]
-pub use asynchronous::{AsyncAttachError, AsyncAttached, AsyncBssWalk, AsyncClient};
+pub use asynchronous::{
+    AsyncAttachError, AsyncAttached, AsyncBssWalk, AsyncClient, AsyncNetworkWalk, AsyncP2pPeerWalk,
+    AsyncStationWalk,
+};
 pub use error::{Error, ParseError, Result};
 pub use event::{Disconnected, Event, EventKind, Priority, SsidTempDisabled, View};
-pub use reply::{Bss, BssMask, ScanResult, Status, Vars};
+pub use id::{BootstrapId, BssId, ConfiguratorId, NetworkId, PkexId};
+pub use reply::{
+    Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
+};
 pub use ssid::{printf_decode, quote, Ssid};
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};

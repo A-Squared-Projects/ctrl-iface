@@ -7,6 +7,7 @@
 //! present but not in the daemon's own format.
 
 use crate::error::ParseError;
+use crate::id::NetworkId;
 use crate::ssid::Ssid;
 use core::str::FromStr;
 
@@ -311,5 +312,193 @@ impl<'a> Bss<'a> {
     /// The probe response / beacon information elements, from their hexdump.
     pub fn ie(&self) -> Result<Option<Vec<u8>>, ParseError> {
         self.0.hex_bytes("ie")
+    }
+}
+
+/// One row of `LIST_NETWORKS`.
+#[derive(Debug, Clone, Copy)]
+pub struct Network<'a> {
+    /// The network's id.
+    pub id: NetworkId,
+    /// The SSID as the wire carried it: printf-escaped ASCII. Use
+    /// [`Network::ssid`] for the octets.
+    pub ssid_raw: &'a str,
+    /// The BSSID this network is pinned to, or `any`.
+    pub bssid: &'a str,
+    /// The flags column, e.g. `[CURRENT]` or `[DISABLED]`.
+    pub flags: &'a str,
+}
+
+impl<'a> Network<'a> {
+    /// The SSID as the octet string it configures.
+    ///
+    /// `LIST_NETWORKS` prints the name printf-escaped like a scan result
+    /// does, so matching a configured network against a scanned or associated
+    /// one is an octets comparison, not a text one.
+    pub fn ssid(&self) -> Result<Ssid, ParseError> {
+        Ssid::from_printf(self.ssid_raw).map_err(|source| ParseError::Ssid {
+            key: "ssid".to_owned(),
+            source,
+        })
+    }
+
+    /// True for the network the daemon is currently associated with.
+    pub fn is_current(&self) -> bool {
+        self.flags.contains("[CURRENT]")
+    }
+
+    /// True for a network that has been administratively disabled.
+    pub fn is_disabled(&self) -> bool {
+        self.flags.contains("[DISABLED]")
+    }
+
+    /// Read every row of a `LIST_NETWORKS` reply.
+    pub fn parse(text: &'a str) -> impl Iterator<Item = Network<'a>> {
+        table(text, 4).filter_map(|row| {
+            Some(Network {
+                id: row[0].parse().ok()?,
+                ssid_raw: row[1],
+                bssid: row[2],
+                flags: row[3],
+            })
+        })
+    }
+}
+
+/// The daemon's "no reading" sentinel, `WPA_INVALID_NOISE` in `driver.h`.
+///
+/// `SIGNAL_POLL` spells an unknown noise floor as `NOISE=9999` and an unknown
+/// RSSI as `RSSI=-9999`, neither being a level any radio could report.
+const INVALID_NOISE: i32 = 9999;
+
+/// The `SIGNAL_POLL` reply: the current association's signal.
+///
+/// `RSSI`, `LINKSPEED`, `NOISE` and `FREQUENCY` are always present in a
+/// successful reply - the daemon prints all four in one block - so a caller
+/// never sees some of them missing. What it sees instead, when there is no
+/// association to measure, is `FAIL` for the whole command, which parses to an
+/// empty block whose every accessor is `None`. `WIDTH`, the centre frequencies
+/// and the averages are genuinely conditional: absent when the driver does not
+/// report them.
+#[derive(Debug, Clone, Copy)]
+pub struct SignalPoll<'a>(pub Vars<'a>);
+
+impl<'a> SignalPoll<'a> {
+    /// dBm. `None` for the daemon's -9999, which means "no reading", not a
+    /// signal 9999 dB below a milliwatt.
+    pub fn rssi(&self) -> Result<Option<i32>, ParseError> {
+        Ok(self.0.num("RSSI")?.filter(|value| *value != -INVALID_NOISE))
+    }
+
+    /// Mbps.
+    pub fn linkspeed(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("LINKSPEED")
+    }
+
+    /// dBm. `None` for the daemon's 9999, which means the driver cannot
+    /// measure the noise floor, not a floor of +9999 dBm.
+    pub fn noise(&self) -> Result<Option<i32>, ParseError> {
+        Ok(self.0.num("NOISE")?.filter(|value| *value != INVALID_NOISE))
+    }
+
+    /// MHz.
+    pub fn frequency(&self) -> Result<Option<u32>, ParseError> {
+        self.0.num("FREQUENCY")
+    }
+
+    /// The channel width as the daemon spells it, e.g. `80 MHz`.
+    pub fn width(&self) -> Option<&'a str> {
+        self.0.get("WIDTH")
+    }
+
+    /// dBm.
+    pub fn avg_rssi(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("AVG_RSSI")
+    }
+
+    /// dBm.
+    pub fn avg_beacon_rssi(&self) -> Result<Option<i32>, ParseError> {
+        self.0.num("AVG_BEACON_RSSI")
+    }
+}
+
+/// One station, as the `STA` commands report it.
+///
+/// hostapd's bread and butter, and wpa_supplicant answers the same commands in
+/// AP and mesh modes. The address is not a variable - the daemon puts the MAC
+/// alone on the reply's first line - so it rides beside the block rather than
+/// being invented as an `address=` the wire never carried.
+///
+/// The `flags` variable here speaks hostapd's station vocabulary
+/// (`[AUTH][ASSOC][AUTHORIZED]`), not the BSS one, so
+/// [`crate::security`]-style parsing does not apply to it.
+#[derive(Debug, Clone, Copy)]
+pub struct Station<'a> {
+    /// The station's MAC address.
+    pub address: &'a str,
+    /// Everything else the daemon sent.
+    pub vars: Vars<'a>,
+}
+
+/// One P2P peer, as `P2P_PEER` reports it: the device address alone on the
+/// first line, then variables (`device_name`, `config_methods`, ...).
+#[derive(Debug, Clone, Copy)]
+pub struct P2pPeer<'a> {
+    /// The peer's device address.
+    pub address: &'a str,
+    /// Everything else the daemon sent.
+    pub vars: Vars<'a>,
+}
+
+/// Whether text is a MAC address as the control interface spells one.
+fn is_address(text: &str) -> bool {
+    let mut parts = 0;
+    for part in text.split(':') {
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    parts == 6
+}
+
+/// Split an address-headed reply (`STA`, `P2P_PEER`).
+///
+/// `FAIL`, `UNKNOWN COMMAND` and an empty reply all mean "no such entry", and
+/// none of them parse as an address - which is the one check that covers them
+/// all.
+pub(crate) fn addressed(reply: &str) -> Option<(&str, Vars<'_>)> {
+    let (line, rest) = reply.split_once('\n').unwrap_or((reply, ""));
+    let address = line.trim();
+    is_address(address).then(|| (address, Vars::new(rest)))
+}
+
+/// One row of the PMKSA cache.
+#[derive(Debug, Clone, Copy)]
+pub struct PmksaEntry<'a> {
+    /// The cache index.
+    pub index: u32,
+    /// The authenticator address.
+    pub aa: &'a str,
+    /// The PMK identifier.
+    pub pmkid: &'a str,
+    /// Seconds until the entry expires.
+    pub expiration: i64,
+    /// Whether the entry came from opportunistic key caching.
+    pub opportunistic: u32,
+}
+
+impl<'a> PmksaEntry<'a> {
+    /// Read every row of a `PMKSA` reply.
+    pub fn parse(text: &'a str) -> impl Iterator<Item = PmksaEntry<'a>> {
+        table(text, 5).filter_map(|row| {
+            Some(PmksaEntry {
+                index: row[0].parse().ok()?,
+                aa: row[1],
+                pmkid: row[2],
+                expiration: row[3].parse().ok()?,
+                opportunistic: row[4].parse().ok()?,
+            })
+        })
     }
 }

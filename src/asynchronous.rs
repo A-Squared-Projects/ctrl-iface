@@ -5,11 +5,17 @@
 //! change in [`crate::command`], [`crate::reply`], [`crate::event`] or
 //! [`crate::ssid`] would mean the protocol handling had leaked into the I/O.
 
-use crate::command::{BssCursor, Command, GetBss, GetScanResults, GetStatus, Ok_, Ping, Raw};
-use crate::command::{Reply, ScanResults};
+use crate::command::{
+    AddNetwork, AddressCursor, BssCursor, Command, GetBss, GetCapability, GetInterfaces, GetMib,
+    GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll, GetStation, GetStatus,
+    ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw, Reply, ScanResults, SetNetwork,
+    SetVariable, Which, Words,
+};
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event};
+use crate::id::NetworkId;
 use crate::reply::{Bss, BssMask, Status};
+use crate::reply::{Network, P2pPeer, SignalPoll, Station, Vars};
 use crate::transport::{open_socket, Buf};
 use std::collections::VecDeque;
 use std::fmt;
@@ -94,41 +100,35 @@ impl AsyncClient {
         }
     }
 
-    /// Check the daemon is answering.
-    pub async fn ping(&mut self, buf: &mut Buf) -> Result<bool> {
-        self.send(Ping, buf).await
-    }
-
-    /// The `STATUS` reply.
-    pub async fn status<'b>(&mut self, buf: &'b mut Buf) -> Result<Status<'b>> {
-        self.send(GetStatus::default(), buf).await
-    }
-
-    /// Ask the daemon to scan.
-    pub async fn scan(&mut self, buf: &mut Buf) -> Result<()> {
-        self.command("SCAN", buf).await
-    }
-
-    /// The latest scan results.
-    pub async fn scan_results<'b>(&mut self, buf: &'b mut Buf) -> Result<ScanResults<'b>> {
-        self.send(GetScanResults, buf).await
-    }
-
-    /// Detailed results for one BSS.
-    pub async fn bss<'b>(
-        &mut self,
-        selector: &str,
-        mask: Option<BssMask>,
-        buf: &'b mut Buf,
-    ) -> Result<Bss<'b>> {
-        self.send(GetBss { selector, mask }, buf).await
-    }
-
     /// Every BSS the daemon holds - see [`crate::Client::bss_walk`].
     pub fn bss_walk(&mut self, mask: Option<BssMask>) -> AsyncBssWalk<'_> {
         AsyncBssWalk {
             client: self,
             cursor: BssCursor::new(mask),
+        }
+    }
+
+    /// Every configured network - see [`crate::Client::network_walk`].
+    pub fn network_walk(&mut self) -> AsyncNetworkWalk<'_> {
+        AsyncNetworkWalk {
+            client: self,
+            cursor: NetworkCursor::default(),
+        }
+    }
+
+    /// Every associated station - see [`crate::Client::station_walk`].
+    pub fn station_walk(&mut self) -> AsyncStationWalk<'_> {
+        AsyncStationWalk {
+            client: self,
+            cursor: AddressCursor::default(),
+        }
+    }
+
+    /// Every P2P peer - see [`crate::Client::p2p_peer_walk`].
+    pub fn p2p_peer_walk(&mut self) -> AsyncP2pPeerWalk<'_> {
+        AsyncP2pPeerWalk {
+            client: self,
+            cursor: AddressCursor::default(),
         }
     }
 
@@ -216,6 +216,29 @@ impl AsFd for AsyncClient {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.socket.as_fd()
     }
+}
+
+/// Emit the command list as tokio methods.
+macro_rules! async_commands {
+    ($lt:lifetime => $(
+        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
+    )*) => {
+        $(
+            $(#[$meta])*
+            #[allow(clippy::needless_lifetimes)]
+            pub async fn $name<$lt>(
+                &mut self,
+                $($arg: $ty,)*
+                buf: &$lt mut Buf,
+            ) -> Result<$out> {
+                self.send($ctor, buf).await
+            }
+        )*
+    };
+}
+
+impl AsyncClient {
+    for_each_command!(async_commands, 'b);
 }
 
 /// A walk over the daemon's BSS table - see [`AsyncClient::bss_walk`].
@@ -335,5 +358,76 @@ impl AsyncAttached {
 impl AsFd for AsyncAttached {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.client.as_fd()
+    }
+}
+
+/// A walk over the configured networks - see [`AsyncClient::network_walk`].
+#[derive(Debug)]
+pub struct AsyncNetworkWalk<'c> {
+    client: &'c mut AsyncClient,
+    cursor: NetworkCursor,
+}
+
+impl AsyncNetworkWalk<'_> {
+    /// The next page of networks, or `None` at the end.
+    pub async fn next_page<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Vec<Network<'b>>>> {
+        if self.cursor.is_done() {
+            return Ok(None);
+        }
+        let networks = match self.client.send(self.cursor.command(), buf).await {
+            Ok(networks) => networks,
+            Err(Error::UnknownCommand { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        let fresh = self.cursor.page(networks);
+        Ok((!fresh.is_empty()).then_some(fresh))
+    }
+}
+
+/// A walk over the associated stations - see [`AsyncClient::station_walk`].
+#[derive(Debug)]
+pub struct AsyncStationWalk<'c> {
+    client: &'c mut AsyncClient,
+    cursor: AddressCursor,
+}
+
+impl AsyncStationWalk<'_> {
+    /// The next station, or `None` at the end of the table.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Station<'b>>> {
+        let station = match self.client.send(GetStation(self.cursor.which()), buf).await {
+            Ok(station) => station,
+            Err(Error::UnknownCommand { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        Ok(self
+            .cursor
+            .advance(station.as_ref().map(|s| s.address))
+            .then_some(station)
+            .flatten())
+    }
+}
+
+/// A walk over the P2P peers - see [`AsyncClient::p2p_peer_walk`].
+#[derive(Debug)]
+pub struct AsyncP2pPeerWalk<'c> {
+    client: &'c mut AsyncClient,
+    cursor: AddressCursor,
+}
+
+impl AsyncP2pPeerWalk<'_> {
+    /// The next peer, or `None` at the end of the table.
+    #[allow(clippy::should_implement_trait)]
+    pub async fn next<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<P2pPeer<'b>>> {
+        let peer = match self.client.send(GetP2pPeer(self.cursor.which()), buf).await {
+            Ok(peer) => peer,
+            Err(Error::UnknownCommand { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        Ok(self
+            .cursor
+            .advance(peer.as_ref().map(|p| p.address))
+            .then_some(peer)
+            .flatten())
     }
 }

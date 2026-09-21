@@ -1,3 +1,7 @@
+// Each test binary compiles this module separately and uses a different part
+// of it, so what one binary does not call is not dead.
+#![allow(dead_code)]
+
 //! A stand-in wpa_supplicant, shared by the test modules.
 //!
 //! It speaks over a real UNIX datagram socket rather than being a mock: the

@@ -1,10 +1,16 @@
 //! The blocking driver: a connection, and the commands run over it.
 
-use crate::command::{BssCursor, Command, GetBss, GetScanResults, GetStatus, Ok_, Ping, Raw};
-use crate::command::{Reply, ScanResults};
+use crate::command::{
+    AddNetwork, AddressCursor, BssCursor, Command, GetBss, GetCapability, GetInterfaces, GetMib,
+    GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll, GetStation, GetStatus,
+    ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw, Reply, ScanResults, SetNetwork,
+    SetVariable, Which, Words,
+};
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event};
+use crate::id::NetworkId;
 use crate::reply::{Bss, BssMask, Status};
+use crate::reply::{Network, P2pPeer, SignalPoll, Station, Vars};
 use crate::transport::{
     interface_path, Buf, Transport, DEFAULT_CLIENT_DIR, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT,
 };
@@ -165,39 +171,6 @@ impl Client {
         }
     }
 
-    /// Check the daemon is answering.
-    pub fn ping(&mut self, buf: &mut Buf) -> Result<bool> {
-        self.send(Ping, buf)
-    }
-
-    /// The `STATUS` reply.
-    pub fn status<'b>(&mut self, buf: &'b mut Buf) -> Result<Status<'b>> {
-        self.send(GetStatus::default(), buf)
-    }
-
-    /// Ask the daemon to scan.
-    pub fn scan(&mut self, buf: &mut Buf) -> Result<()> {
-        self.command("SCAN", buf)
-    }
-
-    /// The latest scan results.
-    ///
-    /// Answered in one datagram, so a long list is cut short with no sign the
-    /// rest exist - use [`Client::bss_walk`] where completeness matters.
-    pub fn scan_results<'b>(&mut self, buf: &'b mut Buf) -> Result<ScanResults<'b>> {
-        self.send(GetScanResults, buf)
-    }
-
-    /// Detailed results for one BSS.
-    pub fn bss<'b>(
-        &mut self,
-        selector: &str,
-        mask: Option<BssMask>,
-        buf: &'b mut Buf,
-    ) -> Result<Bss<'b>> {
-        self.send(GetBss { selector, mask }, buf)
-    }
-
     /// Every BSS the daemon holds, in full - the iteration `wpa_cli all_bss`
     /// performs: `BSS FIRST`, then `BSS NEXT-<id>` until the reply is empty.
     ///
@@ -210,6 +183,36 @@ impl Client {
         BssWalk {
             client: self,
             cursor: BssCursor::new(mask),
+        }
+    }
+
+    /// Every configured network, however many there are.
+    ///
+    /// `LIST_NETWORKS` answers in one datagram like `SCAN_RESULTS` does, so a
+    /// long list is cut short with no sign the rest exist. The daemon's
+    /// `LAST_ID=` continuation exists for exactly that, and this walks it.
+    pub fn network_walk(&mut self) -> NetworkWalk<'_> {
+        NetworkWalk {
+            client: self,
+            cursor: NetworkCursor::default(),
+        }
+    }
+
+    /// Every associated station - the iteration `hostapd_cli all_sta`
+    /// performs. Against anything that is not an AP or a mesh the first
+    /// command answers `UNKNOWN COMMAND` and the walk yields nothing.
+    pub fn station_walk(&mut self) -> StationWalk<'_> {
+        StationWalk {
+            client: self,
+            cursor: AddressCursor::default(),
+        }
+    }
+
+    /// Every P2P peer - the iteration `wpa_cli p2p_peers` performs.
+    pub fn p2p_peer_walk(&mut self) -> P2pPeerWalk<'_> {
+        P2pPeerWalk {
+            client: self,
+            cursor: AddressCursor::default(),
         }
     }
 
@@ -297,6 +300,31 @@ impl AsFd for Client {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.transport.as_fd()
     }
+}
+
+/// Emit the command list as blocking methods.
+macro_rules! sync_commands {
+    ($lt:lifetime => $(
+        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
+    )*) => {
+        $(
+            $(#[$meta])*
+            // The macro emits one shape; a command whose output does not
+            // borrow the buffer simply does not use the lifetime
+            #[allow(clippy::needless_lifetimes)]
+            pub fn $name<$lt>(
+                &mut self,
+                $($arg: $ty,)*
+                buf: &$lt mut Buf,
+            ) -> Result<$out> {
+                self.send($ctor, buf)
+            }
+        )*
+    };
+}
+
+impl Client {
+    for_each_command!(sync_commands, 'b);
 }
 
 /// A walk over the daemon's BSS table - see [`Client::bss_walk`].
@@ -412,5 +440,83 @@ impl Attached {
 impl AsFd for Attached {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.client.as_fd()
+    }
+}
+
+/// A walk over the configured networks - see [`Client::network_walk`].
+///
+/// A page at a time, because a page is one datagram and its rows all borrow
+/// it. A page that brings no id not already seen ends the walk, which also
+/// covers a daemon too old for `LAST_ID=`: it answers the continuation with
+/// `UNKNOWN COMMAND`, and the walk stops with the first page - every network
+/// such a daemon was ever going to show.
+#[derive(Debug)]
+pub struct NetworkWalk<'c> {
+    client: &'c mut Client,
+    cursor: NetworkCursor,
+}
+
+impl NetworkWalk<'_> {
+    /// The next page of networks, or `None` at the end.
+    pub fn next_page<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Vec<Network<'b>>>> {
+        if self.cursor.is_done() {
+            return Ok(None);
+        }
+        let networks = match self.client.send(self.cursor.command(), buf) {
+            Ok(networks) => networks,
+            Err(Error::UnknownCommand { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        let fresh = self.cursor.page(networks);
+        Ok((!fresh.is_empty()).then_some(fresh))
+    }
+}
+
+/// A walk over the associated stations - see [`Client::station_walk`].
+#[derive(Debug)]
+pub struct StationWalk<'c> {
+    client: &'c mut Client,
+    cursor: AddressCursor,
+}
+
+impl StationWalk<'_> {
+    /// The next station, or `None` at the end of the table.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Station<'b>>> {
+        let station = match self.client.send(GetStation(self.cursor.which()), buf) {
+            Ok(station) => station,
+            // Not an AP or mesh, so there is no table to walk
+            Err(Error::UnknownCommand { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        Ok(self
+            .cursor
+            .advance(station.as_ref().map(|s| s.address))
+            .then_some(station)
+            .flatten())
+    }
+}
+
+/// A walk over the P2P peers - see [`Client::p2p_peer_walk`].
+#[derive(Debug)]
+pub struct P2pPeerWalk<'c> {
+    client: &'c mut Client,
+    cursor: AddressCursor,
+}
+
+impl P2pPeerWalk<'_> {
+    /// The next peer, or `None` at the end of the table.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<P2pPeer<'b>>> {
+        let peer = match self.client.send(GetP2pPeer(self.cursor.which()), buf) {
+            Ok(peer) => peer,
+            Err(Error::UnknownCommand { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        Ok(self
+            .cursor
+            .advance(peer.as_ref().map(|p| p.address))
+            .then_some(peer)
+            .flatten())
     }
 }

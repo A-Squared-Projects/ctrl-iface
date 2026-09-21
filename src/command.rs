@@ -6,7 +6,11 @@
 //! a command added here is available to both without being written twice.
 
 use crate::error::{Error, ParseError, Result};
-use crate::reply::{Bss, BssMask, ScanResult, Status, Vars};
+use crate::id::NetworkId;
+use crate::reply::{
+    addressed, Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status,
+    Vars,
+};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -257,5 +261,399 @@ impl BssCursor {
         }
         self.selector = format!("NEXT-{id}");
         Ok(true)
+    }
+}
+
+/// A reply read as a `variable=value` block and nothing more - `MIB`, and
+/// anything undocumented that answers in the same shape.
+#[derive(Debug, Clone, Copy)]
+pub struct GetMib;
+
+impl Command for GetMib {
+    type Output<'a> = Vars<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("MIB")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Vars<'a>> {
+        Ok(Vars::new(reply))
+    }
+}
+
+/// `SIGNAL_POLL`.
+#[derive(Debug, Clone, Copy)]
+pub struct GetSignalPoll;
+
+impl Command for GetSignalPoll {
+    type Output<'a> = SignalPoll<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("SIGNAL_POLL")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<SignalPoll<'a>> {
+        // Not associated is not a variable: the command answers FAIL, which
+        // parses to a block whose every accessor is None
+        Ok(SignalPoll(Vars::new(reply)))
+    }
+}
+
+/// `SET <variable> <value>`.
+///
+/// The value is used verbatim - case and encoding are meaningful, and a
+/// credential that is re-cased is a different credential.
+#[derive(Debug, Clone, Copy)]
+pub struct SetVariable<'v> {
+    /// The variable to set.
+    pub variable: &'v str,
+    /// Its new value.
+    pub value: &'v str,
+}
+
+impl Command for SetVariable<'_> {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("SET {} {}", self.variable, self.value))
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        classify(&self.to_command(), reply)
+    }
+}
+
+/// The rows of a `PMKSA` reply.
+#[derive(Debug, Clone, Copy)]
+pub struct Pmksa<'a>(&'a str);
+
+impl<'a> Pmksa<'a> {
+    /// One entry per row.
+    pub fn iter(&self) -> impl Iterator<Item = PmksaEntry<'a>> {
+        PmksaEntry::parse(self.0)
+    }
+}
+
+/// `PMKSA` - the PMKSA cache.
+#[derive(Debug, Clone, Copy)]
+pub struct GetPmksa;
+
+impl Command for GetPmksa {
+    type Output<'a> = Pmksa<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("PMKSA")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Pmksa<'a>> {
+        Ok(Pmksa(reply))
+    }
+}
+
+/// A whitespace-separated list reply - `GET_CAPABILITY`, `INTERFACES`.
+#[derive(Debug, Clone, Copy)]
+pub struct Words<'a>(&'a str);
+
+impl<'a> Words<'a> {
+    /// The entries.
+    pub fn iter(&self) -> impl Iterator<Item = &'a str> {
+        self.0.split_whitespace()
+    }
+
+    /// Whether a given entry is present. Exact, where a substring check on
+    /// the raw reply is not: `SAE` also appears inside `FT-SAE`.
+    pub fn contains(&self, entry: &str) -> bool {
+        self.iter().any(|word| word == entry)
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// `GET_CAPABILITY <option>`, optionally `strict`.
+#[derive(Debug, Clone, Copy)]
+pub struct GetCapability<'o> {
+    /// What to ask about: `eap`, `pairwise`, `group`, `key_mgmt`, `proto`,
+    /// `auth_alg`, `modes`, `channels`, `freq`.
+    pub option: &'o str,
+    /// Ask for only what this build really supports, rather than everything
+    /// the daemon knows how to name.
+    pub strict: bool,
+}
+
+impl Command for GetCapability<'_> {
+    type Output<'a> = Words<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(match self.strict {
+            true => format!("GET_CAPABILITY {} strict", self.option),
+            false => format!("GET_CAPABILITY {}", self.option),
+        })
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Words<'a>> {
+        Ok(Words(reply))
+    }
+}
+
+/// `INTERFACES` - which interfaces this daemon is managing. Answered by the
+/// global control socket wpa_supplicant is given with `-g`.
+#[derive(Debug, Clone, Copy)]
+pub struct GetInterfaces;
+
+impl Command for GetInterfaces {
+    type Output<'a> = Words<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("INTERFACES")
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Words<'a>> {
+        Ok(Words(reply))
+    }
+}
+
+/// The rows of a `LIST_NETWORKS` reply.
+#[derive(Debug, Clone, Copy)]
+pub struct Networks<'a>(&'a str);
+
+impl<'a> Networks<'a> {
+    /// One [`Network`] per row.
+    pub fn iter(&self) -> impl Iterator<Item = Network<'a>> {
+        Network::parse(self.0)
+    }
+
+    /// The reply text, exactly as it arrived.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// `LIST_NETWORKS`, optionally continued from the last id seen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ListNetworks {
+    /// Continue after this id. The daemon's `LAST_ID=` continuation exists
+    /// because the reply is one datagram and a long list is cut short.
+    pub after: Option<NetworkId>,
+}
+
+impl Command for ListNetworks {
+    type Output<'a> = Networks<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        match self.after {
+            Some(id) => Cow::Owned(format!("LIST_NETWORKS LAST_ID={id}")),
+            None => Cow::Borrowed("LIST_NETWORKS"),
+        }
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Networks<'a>> {
+        Ok(Networks(reply))
+    }
+}
+
+/// `ADD_NETWORK` - create a new, empty, disabled network.
+#[derive(Debug, Clone, Copy)]
+pub struct AddNetwork;
+
+impl Command for AddNetwork {
+    type Output<'a> = NetworkId;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed("ADD_NETWORK")
+    }
+
+    fn parse(&self, reply: &str) -> Result<NetworkId> {
+        reply.trim().parse().map_err(|_| Error::Refused {
+            command: String::from("ADD_NETWORK"),
+            reply: reply.trim().to_owned(),
+        })
+    }
+}
+
+/// `GET_NETWORK <id> <variable>`.
+#[derive(Debug, Clone, Copy)]
+pub struct GetNetwork<'v> {
+    /// Which network.
+    pub id: NetworkId,
+    /// Which variable.
+    pub variable: &'v str,
+}
+
+impl Command for GetNetwork<'_> {
+    type Output<'a> = &'a str;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("GET_NETWORK {} {}", self.id, self.variable))
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<&'a str> {
+        let text = reply.trim();
+        if text.starts_with(REPLY_FAIL) || text.starts_with(REPLY_UNKNOWN) {
+            return Err(Error::Refused {
+                command: self.to_command().into_owned(),
+                reply: text.to_owned(),
+            });
+        }
+        Ok(text)
+    }
+}
+
+/// `SET_NETWORK <id> <variable> <value>`.
+///
+/// The value is used verbatim, quoting included: a string variable wants
+/// [`crate::ssid::quote`] around it, and a raw psk must stay unquoted or the
+/// daemon reads it as an over-long passphrase.
+#[derive(Debug, Clone, Copy)]
+pub struct SetNetwork<'v> {
+    /// Which network.
+    pub id: NetworkId,
+    /// Which variable.
+    pub variable: &'v str,
+    /// Its new value, already in the daemon's spelling.
+    pub value: &'v str,
+}
+
+impl Command for SetNetwork<'_> {
+    type Output<'a> = ();
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!(
+            "SET_NETWORK {} {} {}",
+            self.id, self.variable, self.value
+        ))
+    }
+
+    fn parse(&self, reply: &str) -> Result<()> {
+        // The value can hold a credential, so the error carries the command
+        // without it
+        classify(&format!("SET_NETWORK {} {}", self.id, self.variable), reply)
+    }
+}
+
+/// Which entry of an address-headed table to fetch.
+#[derive(Debug, Clone, Copy)]
+pub enum Which<'a> {
+    /// A named entry.
+    Address(&'a str),
+    /// The first entry, to begin a walk.
+    First,
+    /// The entry after this address.
+    Next(&'a str),
+}
+
+/// One station - `STA <addr>`, `STA-FIRST`, `STA-NEXT <addr>`.
+///
+/// hostapd's command first, but wpa_supplicant answers it too in AP and mesh
+/// modes. Anything else answers `UNKNOWN COMMAND`, and a walk simply yields
+/// nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct GetStation<'a>(pub Which<'a>);
+
+impl Command for GetStation<'_> {
+    type Output<'a> = Option<Station<'a>>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        match self.0 {
+            Which::Address(address) => Cow::Owned(format!("STA {address}")),
+            Which::First => Cow::Borrowed("STA-FIRST"),
+            Which::Next(address) => Cow::Owned(format!("STA-NEXT {address}")),
+        }
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Option<Station<'a>>> {
+        Ok(addressed(reply).map(|(address, vars)| Station { address, vars }))
+    }
+}
+
+/// One P2P peer - `P2P_PEER <addr>`, `P2P_PEER FIRST`, `P2P_PEER NEXT-<addr>`.
+#[derive(Debug, Clone, Copy)]
+pub struct GetP2pPeer<'a>(pub Which<'a>);
+
+impl Command for GetP2pPeer<'_> {
+    type Output<'a> = Option<P2pPeer<'a>>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        match self.0 {
+            Which::Address(address) => Cow::Owned(format!("P2P_PEER {address}")),
+            Which::First => Cow::Borrowed("P2P_PEER FIRST"),
+            Which::Next(address) => Cow::Owned(format!("P2P_PEER NEXT-{address}")),
+        }
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Option<P2pPeer<'a>>> {
+        Ok(addressed(reply).map(|(address, vars)| P2pPeer { address, vars }))
+    }
+}
+
+/// The state of a walk over an address-headed table, without the I/O.
+#[derive(Debug, Default)]
+pub(crate) struct AddressCursor {
+    last: Option<String>,
+    seen: HashSet<String>,
+}
+
+impl AddressCursor {
+    /// What to ask for next.
+    pub(crate) fn which(&self) -> Which<'_> {
+        match &self.last {
+            Some(address) => Which::Next(address),
+            None => Which::First,
+        }
+    }
+
+    /// Record this entry, or say the walk is over. An address seen twice
+    /// would walk forever; a daemon answering NEXT with the same entry is
+    /// broken, but looping on it is worse.
+    pub(crate) fn advance(&mut self, address: Option<&str>) -> bool {
+        let Some(address) = address else {
+            return false;
+        };
+        if !self.seen.insert(address.to_owned()) {
+            return false;
+        }
+        self.last = Some(address.to_owned());
+        true
+    }
+}
+
+/// The state of a walk over `LIST_NETWORKS`, without the I/O.
+///
+/// A page that brings no id not already seen ends the walk, which also covers
+/// a daemon old enough to answer the continuation with `UNKNOWN COMMAND` -
+/// such a daemon yields its first page and stops, which is every network it
+/// was ever going to show.
+#[derive(Debug, Default)]
+pub(crate) struct NetworkCursor {
+    after: Option<NetworkId>,
+    seen: HashSet<u32>,
+    done: bool,
+}
+
+impl NetworkCursor {
+    pub(crate) fn command(&self) -> ListNetworks {
+        ListNetworks { after: self.after }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Keep the rows of this page that are new, and aim at the next page.
+    pub(crate) fn page<'a>(&mut self, networks: Networks<'a>) -> Vec<Network<'a>> {
+        let fresh: Vec<Network<'a>> = networks
+            .iter()
+            .filter(|network| !self.seen.contains(&network.id.0))
+            .collect();
+        match fresh.last() {
+            Some(last) => self.after = Some(last.id),
+            None => self.done = true,
+        }
+        for network in &fresh {
+            self.seen.insert(network.id.0);
+        }
+        fresh
     }
 }
