@@ -250,3 +250,19 @@ fn the_ok_fail_commands_send_what_they_say() {
 
     assert_eq!(fake.received().len(), 8);
 }
+
+/// The mask values come from hostap's `wpa_ctrl.h`, where `ALL` is defined as
+/// every bit except the delimiter. Asserting the relation rather than the
+/// constant catches a transcription slip in either of them.
+#[test]
+fn the_all_mask_is_every_bit_except_the_delimiter() {
+    use ctrl_iface::BssMask;
+
+    assert_eq!(BssMask::ALL.bits(), !BssMask::DELIM.bits());
+    assert_eq!(BssMask::ALL.bits(), 0xFFFD_FFFF);
+    assert_eq!(BssMask::DELIM.bits(), 1 << 17);
+    // The highest field bit upstream defines
+    assert_eq!(BssMask::AP_MLD_ADDR.bits(), 1 << 27);
+    assert!(BssMask::ALL.contains(BssMask::AP_MLD_ADDR));
+    assert!(!BssMask::ALL.contains(BssMask::DELIM));
+}

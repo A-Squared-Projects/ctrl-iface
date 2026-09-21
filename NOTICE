@@ -5,8 +5,8 @@ not affiliated with or endorsed by that project or its authors.
 Two things in it are nevertheless derived from the hostap distribution, and
 its licence terms are reproduced below on that account:
 
-  - The event names in src/event.rs and the BSS field-mask values in
-    src/reply.rs were extracted from src/common/wpa_ctrl.h. They are
+  - The event names in src/event/generated.rs and the BSS field-mask
+    values in src/reply.rs were extracted from src/common/wpa_ctrl.h. They are
     the identifiers and values that appear on the wire, so no other spelling
     of them would work.
 

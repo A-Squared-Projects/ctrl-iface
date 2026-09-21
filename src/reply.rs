@@ -183,7 +183,7 @@ bitflags::bitflags! {
     /// the daemon reads off the wire, so no other values would work. hostap's
     /// notice is in NOTICE.
     ///
-    /// Generated from hostap `2_12-bp-305-g168f9755d9d0`. A daemon ignores bits
+    /// Taken from hostap `hostap_2_11-2649-gd05533d5`. A daemon ignores bits
     /// it does not know, so a stale list costs a caller a constant rather than
     /// a wrong reply.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
