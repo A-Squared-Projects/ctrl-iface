@@ -5,8 +5,9 @@ mod support;
 
 use core::num::NonZeroU16;
 use ctrl_iface::p2p::{
-    self, Connect, ExtListen, Find, FindType, GoIntent, GroupAdd, Invite, ListenTiming, Method,
-    PinRole, Role, ServDiscReq, ServDiscResp,
+    self, escape_service_info, Apsd, Asp, AutoAccept, ConcurrencyPreference, Connect, ExtListen,
+    Find, FindType, FreqRange, GoIntent, GroupAdd, Invite, ListenTiming, Method, PinRole, Role,
+    ServDiscReq, ServDiscResp, Service, ServiceKey, Setting,
 };
 use ctrl_iface::{Buf, Client, NetworkId};
 use std::time::Duration;
@@ -284,4 +285,263 @@ fn the_free_functions_and_the_methods_build_the_same_text() {
         Connect::new("02:00:00:00:00:01", Method::Pbc).to_command(),
         "P2P_CONNECT 02:00:00:00:00:01 pbc"
     );
+}
+
+#[test]
+fn every_p2p_set_variable_spells_its_value_the_way_its_own_parser_reads_it() {
+    // One command, twenty-eight parsers: the daemon splits at the first
+    // space, matches the name exactly, and answers a bare FAIL both for a
+    // name it does not know and for a value in the wrong shape
+    let cases: Vec<(Setting<'_>, &str)> = vec![
+        (Setting::Discoverability(true), "discoverability 1"),
+        (Setting::Managed(false), "managed 0"),
+        (
+            Setting::ListenChannel {
+                channel: 6,
+                op_class: None,
+            },
+            "listen_channel 6",
+        ),
+        (
+            Setting::ListenChannel {
+                channel: 44,
+                op_class: Some(115),
+            },
+            "listen_channel 44 115",
+        ),
+        (Setting::SsidPostfix("-kitchen"), "ssid_postfix -kitchen"),
+        (
+            Setting::Noa {
+                count: 3,
+                start_ms: 50,
+                duration_ms: 20,
+            },
+            "noa 3,50,20",
+        ),
+        (Setting::Powersave(2), "ps 2"),
+        (Setting::OpportunisticPowersave(true), "oppps 1"),
+        (Setting::CtWindow(10), "ctwindow 10"),
+        (Setting::Disabled(true), "disabled 1"),
+        (
+            Setting::ConcurrencyPreference(ConcurrencyPreference::Station),
+            "conc_pref sta",
+        ),
+        (Setting::ForceLongServiceDiscovery(true), "force_long_sd 1"),
+        (
+            Setting::PeerFilter("02:00:00:00:01:00"),
+            "peer_filter 02:00:00:00:01:00",
+        ),
+        (Setting::CrossConnect(true), "cross_connect 1"),
+        (Setting::GoApsd(Some(15)), "go_apsd 15"),
+        (Setting::GoApsd(None), "go_apsd disable"),
+        (Setting::ClientApsd(None), "client_apsd disable"),
+        (
+            Setting::DiscoveryInterval {
+                min: 1,
+                max: 3,
+                max_tu: 500,
+            },
+            "disc_int 1 3 500",
+        ),
+        (Setting::PerStaPsk(true), "per_sta_psk 1"),
+        (Setting::NfcTag(false), "nfc_tag 0"),
+        (Setting::DisableIpAddrReq(true), "disable_ip_addr_req 1"),
+        (
+            Setting::OverridePreferredOperatingChannel {
+                op_class: 115,
+                channel: 44,
+            },
+            "override_pref_op_chan 115:44",
+        ),
+        (
+            Setting::SupportedBootstrapMethods(0x0010),
+            "supported_bootstrapmethods 16",
+        ),
+        (Setting::PasnType(3), "pasn_type 3"),
+        (Setting::ComebackAfter(100), "comeback_after 100"),
+        (Setting::RegInfo(1), "reginfo 1"),
+        (Setting::TwtPowerManagement(true), "twt_power_mgmt 1"),
+        (
+            Setting::ChannelSwitchRequestEnable(false),
+            "chan_switch_req_enable 0",
+        ),
+        (
+            Setting::InvitationOperatingFrequency(5180),
+            "inv_oper_freq 5180",
+        ),
+    ];
+
+    for (setting, expected) in cases {
+        assert_eq!(setting.to_string(), expected);
+    }
+}
+
+#[test]
+fn a_client_apsd_setting_carries_a_max_service_period_the_daemon_ignores() {
+    // The daemon reads four comma-separated values and then stops, but each
+    // is found by walking commas from the one before - so the field after
+    // them still has to be there for the fourth to end
+    let apsd = Apsd {
+        best_effort: true,
+        background: false,
+        video: true,
+        voice: true,
+        max_sp: 0,
+    };
+    assert_eq!(
+        Setting::ClientApsd(Some(apsd)).to_string(),
+        "client_apsd 1,0,1,1;0"
+    );
+}
+
+#[test]
+fn disallowed_frequencies_are_a_comma_separated_list_and_empty_clears_them() {
+    let ranges = [
+        FreqRange::between(2412, 2432),
+        FreqRange::at(2462),
+        FreqRange::between(5000, 6000),
+    ];
+    assert_eq!(
+        Setting::DisallowFreq(&ranges).to_string(),
+        "disallow_freq 2412-2432,2462,5000-6000"
+    );
+    // freq_range_list_parse over an empty value keeps no ranges at all
+    assert_eq!(Setting::DisallowFreq(&[]).to_string(), "disallow_freq ");
+}
+
+#[test]
+fn an_asp_service_is_one_decimal_field_and_three_hexadecimal_ones() {
+    let asp = Asp {
+        auto_accept: AutoAccept::GroupOwner,
+        advertisement_id: 0x4de2_b6f1,
+        service_state: 0x01,
+        config_methods: 0x1008,
+        advertisement: "org.wi-fi.wfds.print.tx",
+        cpt: None,
+        service_info: None,
+    };
+    // auto_accept is read with atoi and the three after it with %x; 4 is the
+    // GroupOwner value and not a count of anything
+    assert_eq!(
+        Service::Asp(asp).to_string(),
+        "asp 4 4de2b6f1 1 1008 org.wi-fi.wfds.print.tx"
+    );
+
+    let full = Asp {
+        cpt: Some("UDP:MAC"),
+        service_info: Some("tray=1"),
+        ..asp
+    };
+    assert_eq!(
+        Service::Asp(full).to_string(),
+        "asp 4 4de2b6f1 1 1008 org.wi-fi.wfds.print.tx cpt=UDP:MAC svc_info='tray=1'"
+    );
+}
+
+#[test]
+fn service_info_escapes_the_quote_that_would_end_it_early() {
+    // utf8_unescape reads to the first bare ', so an unescaped apostrophe
+    // truncates the description rather than failing the command
+    assert_eq!(escape_service_info("Alex's printer"), "Alex\\'s printer");
+    assert_eq!(escape_service_info(r"back\slash"), r"back\\slash");
+    assert_eq!(escape_service_info("plain"), "plain");
+}
+
+#[test]
+fn a_upnp_version_is_written_as_hex_not_as_a_decimal() {
+    // hexstr2bin over the field, so version 1.0 is 10 and version 16 would
+    // be a different service entirely
+    let service = Service::Upnp {
+        version: 0x10,
+        service: "uuid:6859dede-8574-59ab-9332-123456789012::upnp:rootdevice",
+    };
+    assert_eq!(
+        service.to_string(),
+        "upnp 10 uuid:6859dede-8574-59ab-9332-123456789012::upnp:rootdevice"
+    );
+}
+
+#[test]
+fn a_service_is_withdrawn_by_fewer_fields_than_it_was_added_with() {
+    // Bonjour goes in with a query and a response and comes out by query
+    assert_eq!(
+        ServiceKey::Bonjour { query: "0b5f" }.to_string(),
+        "bonjour 0b5f"
+    );
+    assert_eq!(
+        ServiceKey::Asp {
+            advertisement_id: 0x4de2_b6f1
+        }
+        .to_string(),
+        "asp 4de2b6f1"
+    );
+    assert_eq!(ServiceKey::AllAsp.to_string(), "asp all");
+}
+
+#[test]
+fn the_service_and_set_commands_reach_the_daemon_as_written() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("P2P_SET listen_channel 6", "OK\n"),
+            (
+                "P2P_SERVICE_ADD bonjour 0b5f6166706f766572746370c00c000c01 00",
+                "OK\n",
+            ),
+            (
+                "P2P_SERVICE_REP asp 1 4de2b6f1 1 1008 org.wi-fi.wfds.send.rx",
+                "OK\n",
+            ),
+            (
+                "P2P_SERVICE_DEL bonjour 0b5f6166706f766572746370c00c000c01",
+                "OK\n",
+            ),
+            ("P2P_SERVICE_FLUSH", "OK\n"),
+            ("P2P_GROUP_MEMBER 02:00:00:00:01:00", "02:00:00:00:01:01\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    wpa.p2p_set(
+        Setting::ListenChannel {
+            channel: 6,
+            op_class: None,
+        },
+        &mut buf,
+    )
+    .unwrap();
+
+    let query = "0b5f6166706f766572746370c00c000c01";
+    wpa.p2p_service_add(
+        Service::Bonjour {
+            query,
+            response: "00",
+        },
+        &mut buf,
+    )
+    .unwrap();
+
+    wpa.p2p_service_replace(
+        Asp {
+            auto_accept: AutoAccept::New,
+            advertisement_id: 0x4de2_b6f1,
+            service_state: 1,
+            config_methods: 0x1008,
+            advertisement: "org.wi-fi.wfds.send.rx",
+            cpt: None,
+            service_info: None,
+        },
+        &mut buf,
+    )
+    .unwrap();
+
+    wpa.p2p_service_del(ServiceKey::Bonjour { query }, &mut buf)
+        .unwrap();
+    wpa.p2p_service_flush(&mut buf).unwrap();
+
+    // A device address in, an interface address out - the only command that
+    // crosses between the two
+    let interface = wpa.p2p_group_member("02:00:00:00:01:00", &mut buf).unwrap();
+    assert_eq!(interface, "02:00:00:00:01:01");
 }

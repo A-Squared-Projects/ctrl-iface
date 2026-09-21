@@ -114,6 +114,39 @@ let pin = wpa.p2p_connect(
 A GO Intent outside 0–15 and an extended-listen timing of zero are both
 refusals the daemon would otherwise only make at run time.
 
+`P2P_SET` is one command over twenty-eight variables, each with its own
+parser and its own value shape — a plain integer, `count,start,duration`,
+three space-separated numbers, `class:channel`. The daemon answers a bare
+`FAIL` both for a name it does not know and for a value in the wrong shape,
+so the shapes are named rather than spelled by the caller:
+
+```rust
+wpa.p2p_set(Setting::ListenChannel { channel: 6, op_class: None }, &mut buf)?;
+wpa.p2p_set(Setting::Noa { count: 3, start_ms: 50, duration_ms: 20 }, &mut buf)?;
+wpa.p2p_set(Setting::DisallowFreq(&[FreqRange::between(5000, 6000)]), &mut buf)?;
+```
+
+Services are the other half of discovery. The `P2P_SERV_DISC_*` commands ask;
+`P2P_SERVICE_ADD` is what makes the daemon answer, and without it (or
+`P2P_SERV_DISC_EXTERNAL`) it refuses every query it receives. Three kinds,
+with fields that differ between advertising and withdrawing:
+
+```rust
+wpa.p2p_service_add(Service::Upnp { version: 0x10, service }, &mut buf)?;
+wpa.p2p_service_del(ServiceKey::Bonjour { query }, &mut buf)?;
+```
+
+A UPnP version is read with `hexstr2bin`, so 1.0 is `0x10` — a decimal `10`
+registers a different service. An ASP advertisement takes one decimal field
+and three hexadecimal ones in a fixed order, and its `svc_info` runs to the
+first *bare* `'`, so an apostrophe truncates the description rather than
+failing the command; `escape_service_info` handles that.
+
+`P2P_GROUP_MEMBER` is the only command that crosses between a peer's two
+addresses. Events and the peer table name a device by its device address;
+the station table of a group this device owns is keyed by the client's
+interface address, and nothing else connects them.
+
 ## DPP (Wi-Fi Easy Connect)
 
 Both daemons implement DPP, and the control interface reports almost none of

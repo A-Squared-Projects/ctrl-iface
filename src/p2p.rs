@@ -458,3 +458,470 @@ pub fn serv_disc_external(external: bool) -> Ok_ {
 pub fn reject(peer: &str) -> Ok_ {
     Ok_::new(format!("P2P_REJECT {peer}"))
 }
+
+/// A frequency, or a range of them, in MHz.
+///
+/// `2412-2432` or a single `2462`; a list of these is what
+/// [`Setting::DisallowFreq`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreqRange {
+    /// The lowest frequency in the range.
+    pub min: u32,
+    /// The highest. Equal to `min` for a single frequency.
+    pub max: u32,
+}
+
+impl FreqRange {
+    /// One frequency.
+    pub fn at(frequency: u32) -> Self {
+        FreqRange {
+            min: frequency,
+            max: frequency,
+        }
+    }
+
+    /// A range, inclusive at both ends.
+    pub fn between(min: u32, max: u32) -> Self {
+        FreqRange { min, max }
+    }
+}
+
+impl fmt::Display for FreqRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.min == self.max {
+            true => write!(f, "{}", self.min),
+            false => write!(f, "{}-{}", self.min, self.max),
+        }
+    }
+}
+
+/// Which of a station and a P2P connection wins a single-channel radio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConcurrencyPreference {
+    /// Keep the station connection.
+    Station,
+    /// Keep the P2P connection.
+    P2p,
+}
+
+impl ConcurrencyPreference {
+    /// The value as the daemon spells it. It accepts these two and no others.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ConcurrencyPreference::Station => "sta",
+            ConcurrencyPreference::P2p => "p2p",
+        }
+    }
+}
+
+/// Which access categories a client asks U-APSD for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Apsd {
+    /// Best effort.
+    pub best_effort: bool,
+    /// Background.
+    pub background: bool,
+    /// Video.
+    pub video: bool,
+    /// Voice.
+    pub voice: bool,
+    /// The maximum service period length. The daemon parses past it and
+    /// then ignores it, but the field has to be there for the four before
+    /// it to be read.
+    pub max_sp: u8,
+}
+
+impl fmt::Display for Apsd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{},{},{},{};{}",
+            u8::from(self.best_effort),
+            u8::from(self.background),
+            u8::from(self.video),
+            u8::from(self.voice),
+            self.max_sp
+        )
+    }
+}
+
+/// One `P2P_SET` variable and its value.
+///
+/// The daemon splits the command at its first space and matches the name
+/// exactly, answering a bare `FAIL` for a name it does not know *and* for a
+/// value in the wrong shape - and the shapes differ per variable, from a
+/// plain integer to `count,start,duration` to three space-separated numbers.
+/// Naming them here is what keeps a caller from having to know which is
+/// which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Setting<'a> {
+    /// Whether a client makes itself discoverable while in a group.
+    Discoverability(bool),
+    /// Whether the device is under managed-device operation.
+    Managed(bool),
+    /// The channel to listen on. Without an operating class the daemon
+    /// assumes 81, the 2.4 GHz one.
+    ListenChannel {
+        /// The channel number.
+        channel: u8,
+        /// The global operating class it belongs to.
+        op_class: Option<u8>,
+    },
+    /// Text appended to the SSID of a group this device owns. Used verbatim,
+    /// so its bytes are what peers see.
+    SsidPostfix(&'a str),
+    /// A group owner's Notice of Absence: how many absences, when the first
+    /// starts, and how long each lasts.
+    ///
+    /// A count of zero cancels it, and is refused with a non-zero duration.
+    Noa {
+        /// How many absences, 0-255.
+        count: u8,
+        /// Milliseconds until the first.
+        start_ms: u32,
+        /// Milliseconds each one lasts.
+        duration_ms: u32,
+    },
+    /// Legacy power save mode.
+    Powersave(u8),
+    /// Opportunistic power save.
+    OpportunisticPowersave(bool),
+    /// The client traffic window, in TU.
+    CtWindow(u32),
+    /// Turn P2P off entirely. Doing so stops discovery and drops peer state.
+    Disabled(bool),
+    /// Which connection wins where the radio can only hold one.
+    ConcurrencyPreference(ConcurrencyPreference),
+    /// Always use long service discovery exchanges.
+    ForceLongServiceDiscovery(bool),
+    /// Ignore every peer but this one, by device address.
+    PeerFilter(&'a str),
+    /// Bridge a group to an uplink connection.
+    CrossConnect(bool),
+    /// U-APSD as a group owner: the access category bitmap, or `None` to
+    /// leave the driver's own setting alone.
+    GoApsd(Option<u8>),
+    /// U-APSD as a client, or `None` to leave it alone.
+    ClientApsd(Option<Apsd>),
+    /// Frequencies P2P may not use. An empty list allows them all again.
+    DisallowFreq(&'a [FreqRange]),
+    /// How often to search while discovering: the shortest and longest gap
+    /// in seconds, and the longest a single search may run, in TU.
+    DiscoveryInterval {
+        /// The shortest gap, in seconds.
+        min: u32,
+        /// The longest gap, in seconds.
+        max: u32,
+        /// The longest single search, in TU.
+        max_tu: u32,
+    },
+    /// Give each client of a group its own PSK, rather than one shared one.
+    PerStaPsk(bool),
+    /// Whether an NFC tag is enabled for this device.
+    NfcTag(bool),
+    /// Stop asking a group owner for an IP address during association.
+    DisableIpAddrReq(bool),
+    /// Override the operating channel this device would prefer.
+    OverridePreferredOperatingChannel {
+        /// The global operating class.
+        op_class: u8,
+        /// The channel within it.
+        channel: u8,
+    },
+    /// The P2P2 bootstrapping methods this device supports, as a bitmap.
+    SupportedBootstrapMethods(u16),
+    /// The PASN types this device supports, as a bitmap.
+    PasnType(u8),
+    /// How long a peer is told to wait before coming back, in TU.
+    ComebackAfter(u32),
+    /// The regulatory information this device advertises.
+    RegInfo(u8),
+    /// Whether TWT power management is offered.
+    TwtPowerManagement(bool),
+    /// Whether a group owner accepts channel switch requests.
+    ChannelSwitchRequestEnable(bool),
+    /// The operating frequency to ask for when inviting, in MHz.
+    InvitationOperatingFrequency(u32),
+}
+
+impl fmt::Display for Setting<'_> {
+    /// The name and value, as `P2P_SET` reads them.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Every arm writes "<name> <value>": the daemon takes everything
+        // after the first space as the value, which is how the multi-word
+        // ones below get through
+        match self {
+            Setting::Discoverability(on) => write!(f, "discoverability {}", u8::from(*on)),
+            Setting::Managed(on) => write!(f, "managed {}", u8::from(*on)),
+            Setting::ListenChannel { channel, op_class } => match op_class {
+                Some(class) => write!(f, "listen_channel {channel} {class}"),
+                None => write!(f, "listen_channel {channel}"),
+            },
+            Setting::SsidPostfix(text) => write!(f, "ssid_postfix {text}"),
+            Setting::Noa {
+                count,
+                start_ms,
+                duration_ms,
+            } => write!(f, "noa {count},{start_ms},{duration_ms}"),
+            Setting::Powersave(mode) => write!(f, "ps {mode}"),
+            Setting::OpportunisticPowersave(on) => write!(f, "oppps {}", u8::from(*on)),
+            Setting::CtWindow(tu) => write!(f, "ctwindow {tu}"),
+            Setting::Disabled(off) => write!(f, "disabled {}", u8::from(*off)),
+            Setting::ConcurrencyPreference(pref) => write!(f, "conc_pref {}", pref.as_str()),
+            Setting::ForceLongServiceDiscovery(on) => write!(f, "force_long_sd {}", u8::from(*on)),
+            Setting::PeerFilter(address) => write!(f, "peer_filter {address}"),
+            Setting::CrossConnect(on) => write!(f, "cross_connect {}", u8::from(*on)),
+            Setting::GoApsd(Some(bitmap)) => write!(f, "go_apsd {bitmap}"),
+            Setting::GoApsd(None) => f.write_str("go_apsd disable"),
+            Setting::ClientApsd(Some(apsd)) => write!(f, "client_apsd {apsd}"),
+            Setting::ClientApsd(None) => f.write_str("client_apsd disable"),
+            Setting::DisallowFreq(ranges) => {
+                f.write_str("disallow_freq ")?;
+                for (index, range) in ranges.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{range}")?;
+                }
+                Ok(())
+            }
+            Setting::DiscoveryInterval { min, max, max_tu } => {
+                write!(f, "disc_int {min} {max} {max_tu}")
+            }
+            Setting::PerStaPsk(on) => write!(f, "per_sta_psk {}", u8::from(*on)),
+            Setting::NfcTag(on) => write!(f, "nfc_tag {}", u8::from(*on)),
+            Setting::DisableIpAddrReq(on) => write!(f, "disable_ip_addr_req {}", u8::from(*on)),
+            Setting::OverridePreferredOperatingChannel { op_class, channel } => {
+                write!(f, "override_pref_op_chan {op_class}:{channel}")
+            }
+            Setting::SupportedBootstrapMethods(bitmap) => {
+                write!(f, "supported_bootstrapmethods {bitmap}")
+            }
+            Setting::PasnType(bitmap) => write!(f, "pasn_type {bitmap}"),
+            Setting::ComebackAfter(tu) => write!(f, "comeback_after {tu}"),
+            Setting::RegInfo(info) => write!(f, "reginfo {info}"),
+            Setting::TwtPowerManagement(on) => write!(f, "twt_power_mgmt {}", u8::from(*on)),
+            Setting::ChannelSwitchRequestEnable(on) => {
+                write!(f, "chan_switch_req_enable {}", u8::from(*on))
+            }
+            Setting::InvitationOperatingFrequency(mhz) => write!(f, "inv_oper_freq {mhz}"),
+        }
+    }
+}
+
+/// `P2P_SET <name> <value>` - one P2P configuration variable.
+pub fn set(setting: Setting<'_>) -> Ok_ {
+    Ok_::new(format!("P2P_SET {setting}"))
+}
+
+/// When an ASP service accepts a peer's request without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoAccept {
+    /// Never: every request is reported for a decision.
+    None,
+    /// Accept into a new group.
+    New,
+    /// Accept as a client of the peer's group.
+    Client,
+    /// Accept as the group owner.
+    GroupOwner,
+}
+
+impl AutoAccept {
+    /// The value the daemon reads. It accepts these four alone - not a
+    /// combination of them, although they are bit values.
+    pub fn as_u8(&self) -> u8 {
+        match self {
+            AutoAccept::None => 0,
+            AutoAccept::New => 1,
+            AutoAccept::Client => 2,
+            AutoAccept::GroupOwner => 4,
+        }
+    }
+}
+
+/// An ASP (Application Service Platform) service to advertise.
+///
+/// Five mandatory fields in a fixed order, three of them hexadecimal and one
+/// decimal - the one ordering mistake the daemon cannot tell from a value
+/// out of range.
+#[derive(Debug, Clone, Copy)]
+pub struct Asp<'a> {
+    /// Whether a peer's request is accepted without asking.
+    pub auto_accept: AutoAccept,
+    /// The advertisement id, which must not be zero: the daemon handles the
+    /// wildcard `org.wi-fi.wfds` itself and refuses an id of zero.
+    pub advertisement_id: u32,
+    /// The service's state.
+    pub service_state: u8,
+    /// The WPS configuration methods offered, as a bitmap. The daemon
+    /// refuses one naming none of Display (`0x0008`), Keypad (`0x0100`) or
+    /// P2PS (`0x1000`).
+    pub config_methods: u16,
+    /// The advertised service name. It ends at the first space, so a name
+    /// containing one is silently truncated rather than refused.
+    pub advertisement: &'a str,
+    /// Connection capability transport names in priority order, `UDP` and
+    /// `MAC`, colon-separated. Absent means UDP.
+    pub cpt: Option<&'a str>,
+    /// Service information. Escaped on the way out - see
+    /// [`escape_service_info`].
+    pub service_info: Option<&'a str>,
+}
+
+impl fmt::Display for Asp<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // auto_accept is read with atoi and the three after it with %x
+        write!(
+            f,
+            "{} {:x} {:x} {:x} {}",
+            self.auto_accept.as_u8(),
+            self.advertisement_id,
+            self.service_state,
+            self.config_methods,
+            self.advertisement
+        )?;
+        if let Some(cpt) = self.cpt {
+            write!(f, " cpt={cpt}")?;
+        }
+        if let Some(info) = self.service_info {
+            write!(f, " svc_info='{}'", escape_service_info(info))?;
+        }
+        Ok(())
+    }
+}
+
+/// Escape a value for `svc_info='...'`.
+///
+/// The daemon reads from the opening quote to the first *bare* `'`, with `\`
+/// escaping the character after it. So an apostrophe in the text ends the
+/// value early unless it is escaped, which is a service description silently
+/// truncated rather than a command refused.
+pub fn escape_service_info(info: &str) -> String {
+    let mut escaped = String::with_capacity(info.len());
+    for character in info.chars() {
+        if character == '\'' || character == '\\' {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// A service to advertise, by the three kinds `P2P_SERVICE_ADD` takes.
+#[derive(Debug, Clone, Copy)]
+pub enum Service<'a> {
+    /// A Bonjour record: the query and the response to give, both hexdumps.
+    Bonjour {
+        /// The query to match, as a hexdump.
+        query: &'a str,
+        /// The response, as a hexdump.
+        response: &'a str,
+    },
+    /// A UPnP service: the version byte and the service string.
+    Upnp {
+        /// The UPnP version. Written as hex, which is how the daemon reads
+        /// it - `0x10` for version 1.0, not `10`.
+        version: u8,
+        /// The service, e.g. `uuid:...::upnp:rootdevice`.
+        service: &'a str,
+    },
+    /// An ASP service.
+    Asp(Asp<'a>),
+}
+
+impl fmt::Display for Service<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Service::Bonjour { query, response } => write!(f, "bonjour {query} {response}"),
+            Service::Upnp { version, service } => write!(f, "upnp {version:02x} {service}"),
+            Service::Asp(asp) => write!(f, "asp {asp}"),
+        }
+    }
+}
+
+/// Which advertised service to withdraw.
+///
+/// Not the same fields as advertising it: a Bonjour record is withdrawn by
+/// its query alone, and an ASP service by its id.
+#[derive(Debug, Clone, Copy)]
+pub enum ServiceKey<'a> {
+    /// A Bonjour record, by the query that matched it.
+    Bonjour {
+        /// The query, as a hexdump.
+        query: &'a str,
+    },
+    /// A UPnP service, by version and service string.
+    Upnp {
+        /// The UPnP version, written as hex.
+        version: u8,
+        /// The service string.
+        service: &'a str,
+    },
+    /// One ASP service, by its advertisement id.
+    Asp {
+        /// The advertisement id, written as hex.
+        advertisement_id: u32,
+    },
+    /// Every ASP service.
+    AllAsp,
+}
+
+impl fmt::Display for ServiceKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ServiceKey::Bonjour { query } => write!(f, "bonjour {query}"),
+            ServiceKey::Upnp { version, service } => write!(f, "upnp {version:02x} {service}"),
+            ServiceKey::Asp { advertisement_id } => write!(f, "asp {advertisement_id:x}"),
+            ServiceKey::AllAsp => f.write_str("asp all"),
+        }
+    }
+}
+
+/// `P2P_SERVICE_ADD` - advertise a service, so a peer's query is answered by
+/// the daemon rather than by this process.
+///
+/// The counterpart of the `P2P_SERV_DISC_*` commands, which ask: without a
+/// service registered here, or `P2P_SERV_DISC_EXTERNAL` turned on, the daemon
+/// refuses every query it receives.
+///
+/// Refused where the ASP advertisement id is already registered - that is
+/// [`service_replace`]'s job, and the daemon will not let either do the
+/// other's.
+pub fn service_add(service: Service<'_>) -> Ok_ {
+    Ok_::new(format!("P2P_SERVICE_ADD {service}"))
+}
+
+/// `P2P_SERVICE_REP` - replace an ASP service already registered.
+///
+/// ASP only: the daemon's handler knows no other kind, so a Bonjour or UPnP
+/// record is withdrawn and re-added instead. Refused where the advertisement
+/// id is *not* already registered.
+pub fn service_replace(asp: Asp<'_>) -> Ok_ {
+    Ok_::new(format!("P2P_SERVICE_REP asp {asp}"))
+}
+
+/// `P2P_SERVICE_DEL` - withdraw one advertised service.
+pub fn service_del(service: ServiceKey<'_>) -> Ok_ {
+    Ok_::new(format!("P2P_SERVICE_DEL {service}"))
+}
+
+/// `P2P_SERVICE_FLUSH` - withdraw every advertised service, of every kind.
+pub fn service_flush() -> Ok_ {
+    Ok_::new(String::from("P2P_SERVICE_FLUSH"))
+}
+
+/// `P2P_GROUP_MEMBER <device address>` - a client's interface address.
+///
+/// The one command that maps between the two addresses a P2P client has.
+/// Events and the peer table name a device by its *device* address; the
+/// station table of a group this device owns is keyed by the client's
+/// *interface* address, and nothing else connects them.
+///
+/// Answered only while acting as the group owner, and only for a device
+/// that is a client of the group - otherwise `FAIL`, with no way to tell
+/// the two apart.
+pub fn group_member(device_address: &str) -> ReturnsText {
+    ReturnsText::new(format!("P2P_GROUP_MEMBER {device_address}"))
+}

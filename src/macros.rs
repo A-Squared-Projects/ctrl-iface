@@ -448,6 +448,36 @@ macro_rules! for_each_command {
             /// itself.
             p2p_serv_disc_external(external: bool) -> () =
                 $crate::p2p::serv_disc_external(external);
+
+            /// Set one P2P configuration variable.
+            p2p_set(setting: $crate::p2p::Setting<'_>) -> () = $crate::p2p::set(setting);
+
+            /// Advertise a service, so the daemon answers a peer's query
+            /// itself.
+            ///
+            /// Without this, or
+            /// [`p2p_serv_disc_external`](Self::p2p_serv_disc_external), the
+            /// daemon refuses every service discovery query it receives.
+            p2p_service_add(service: $crate::p2p::Service<'_>) -> () =
+                $crate::p2p::service_add(service);
+
+            /// Replace an ASP service already advertised.
+            p2p_service_replace(asp: $crate::p2p::Asp<'_>) -> () =
+                $crate::p2p::service_replace(asp);
+
+            /// Withdraw one advertised service.
+            p2p_service_del(service: $crate::p2p::ServiceKey<'_>) -> () =
+                $crate::p2p::service_del(service);
+
+            /// Withdraw every advertised service.
+            p2p_service_flush() -> () = $crate::p2p::service_flush();
+
+            /// A group client's interface address, from its device address.
+            ///
+            /// The only way across: events name a peer by device address and
+            /// the group's station table is keyed by interface address.
+            p2p_group_member(device_address: &str) -> &$lt str =
+                $crate::p2p::group_member(device_address);
         }
     };
 }

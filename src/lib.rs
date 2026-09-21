@@ -109,6 +109,9 @@ pub use event::{Disconnected, Event, EventKind, Priority, SsidTempDisabled, View
 pub use id::{
     BootstrapId, BssId, ConfiguratorId, CredId, NdpId, NetworkId, PkexId, PublishId, SubscribeId,
 };
+pub use p2p::{
+    Apsd, Asp, AutoAccept, ConcurrencyPreference, FreqRange, Service, ServiceKey, Setting,
+};
 pub use reply::{
     Bss, BssMask, Cred, DriverFlags, Links, LogLevel, LogSettings, Network, P2pPeer, Pairs,
     PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
