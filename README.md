@@ -59,6 +59,45 @@ reply is never interleaved with an event — though one connection works too,
 since an event arriving mid-command is set aside rather than mistaken for the
 reply.
 
+## DPP (Wi-Fi Easy Connect)
+
+Both daemons implement DPP, and the control interface reports almost none of
+what goes wrong with it: a command with an empty or unencoded field is
+accepted, and the exchange is torn down later with no event and no log line.
+So the types refuse what the daemon would take and then fail silently over:
+
+```rust
+use ctrl_iface::dpp::{self, Params};
+use ctrl_iface::{Credential, DppConf, OperatingChannel};
+
+let channel = OperatingChannel::try_from(2412)?;   // 81/1
+let bootstrap = Params::new()
+    .set("type", "qrcode")
+    .set("mac", "001122334455")
+    .set("chan", channel);
+
+let id = wpa.send(dpp::bootstrap_gen(&bootstrap), &mut buf)?;
+println!("{}", wpa.send(dpp::bootstrap_get_uri(id), &mut buf)?);
+```
+
+`Credential` is a sum type rather than two optional arguments, because
+exactly one of them is right. SAE derives its key from the password, so a
+passphrase serves WPA2 and WPA3 while a derived key can only ever serve WPA2
+— and only the passphrase is hex-encoded, the key being hex already:
+
+```rust
+let params = Params::new()
+    .set("peer", peer)
+    .network(DppConf::StaPskSae, &ssid, Credential::Passphrase(passphrase))?;
+wpa.send(dpp::auth_init(&params), &mut buf)?;
+```
+
+Supplying both secrets, neither, or a key where a passphrase belongs does not
+compile. A frequency with no global operating class is refused rather than
+rounded to a neighbour: a peer announces on the channel its own URI names, so
+a listener anywhere else hears nothing — indistinguishable from a peer that
+never announced.
+
 ## Async
 
 The `async` feature adds `AsyncClient`, a tokio driver over the same commands,

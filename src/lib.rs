@@ -77,6 +77,7 @@ mod macros;
 pub mod asynchronous;
 pub mod client;
 pub mod command;
+pub mod dpp;
 pub mod error;
 pub mod event;
 pub mod id;
@@ -88,6 +89,7 @@ pub use client::{
     AttachError, Attached, BssWalk, Builder, Client, NetworkWalk, P2pPeerWalk, StationWalk,
 };
 pub use command::{Command, Reply, ScanResults};
+pub use dpp::{Credential, DppConf, DppTx, DppTxStatus, OperatingChannel, Params, Psk};
 
 #[cfg(feature = "async")]
 pub use asynchronous::{

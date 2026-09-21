@@ -1,0 +1,179 @@
+//! DPP: the parameters the control interface will accept and then fail
+//! silently over, and the commands built from them.
+
+mod support;
+
+use ctrl_iface::dpp::{self, hex_field, Params};
+use ctrl_iface::{Buf, Client, ConfiguratorId, Credential, DppConf, OperatingChannel, Psk, Ssid};
+use std::time::Duration;
+use support::{replies, FakeSupplicant};
+
+fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
+    let client = Client::builder()
+        .timeout(Duration::from_millis(500))
+        .open_path(fake.path())
+        .expect("connect to the fake");
+    (client, Buf::new())
+}
+
+#[test]
+fn a_frequency_becomes_the_channel_a_uri_advertises() {
+    let channel = |mhz: u32| OperatingChannel::try_from(mhz).map(|c| c.to_string());
+
+    assert_eq!(channel(2412).unwrap(), "81/1");
+    assert_eq!(channel(2437).unwrap(), "81/6");
+    assert_eq!(channel(2484).unwrap(), "82/14");
+    assert_eq!(channel(5180).unwrap(), "115/36");
+    assert_eq!(channel(5500).unwrap(), "121/100");
+    // 6 GHz, on the 20 MHz grid from 5955
+    assert_eq!(channel(5955).unwrap(), "131/1");
+    assert_eq!(channel(5975).unwrap(), "131/5");
+    // The one outside that grid, with a class of its own
+    assert_eq!(channel(5935).unwrap(), "136/2");
+
+    // Between the centres is not a channel a peer can announce on, so it is
+    // refused rather than rounded to a neighbour nobody is listening on
+    assert!(channel(5965).is_err());
+    assert!(channel(2413).is_err());
+    assert!(channel(1000).is_err());
+}
+
+#[test]
+fn an_empty_field_is_refused_rather_than_sent() {
+    // The daemon accepts an empty field and tears the exchange down later
+    // with no event and no log line, which is the failure this prevents
+    assert!(hex_field("").is_err());
+    assert!(hex_field(Ssid::default().as_bytes()).is_err());
+    assert_eq!(hex_field("example").unwrap(), "6578616d706c65");
+}
+
+#[test]
+fn a_psk_is_a_derived_key_or_it_is_not_a_psk() {
+    let key = "a".repeat(64);
+    assert!(Psk::try_from(key.as_str()).is_ok());
+
+    // A passphrase is not a key, whatever its length
+    assert!(Psk::try_from("hunter2").is_err());
+    assert!(Psk::try_from("z".repeat(64).as_str()).is_err());
+    assert!(Psk::try_from("a".repeat(63).as_str()).is_err());
+}
+
+#[test]
+fn the_network_to_hand_over_encodes_what_must_be_encoded() {
+    let ssid = Ssid::try_from(&b"example"[..]).unwrap();
+
+    let with_passphrase = Params::new()
+        .network(
+            DppConf::StaPskSae,
+            &ssid,
+            Credential::Passphrase("hunter2hunter2"),
+        )
+        .unwrap()
+        .set("configurator", ConfiguratorId(1));
+    assert_eq!(
+        with_passphrase.as_str(),
+        "conf=sta-psk-sae ssid=6578616d706c65 pass=68756e7465723268756e74657232 configurator=1"
+    );
+
+    // Only the passphrase is encoded; the key is hex already
+    let key = Psk::try_from("f".repeat(64).as_str()).unwrap();
+    let with_key = Params::new()
+        .network(DppConf::StaPsk, &ssid, Credential::Psk(key))
+        .unwrap();
+    assert_eq!(
+        with_key.as_str(),
+        format!("conf=sta-psk ssid=6578616d706c65 psk={}", "f".repeat(64))
+    );
+}
+
+#[test]
+fn an_ssid_that_is_not_text_still_hex_encodes() {
+    let ssid = Ssid::try_from(&[0xff, 0x00, 0xfe][..]).unwrap();
+    let params = Params::new()
+        .network(DppConf::ApSae, &ssid, Credential::Passphrase("secret12"))
+        .unwrap();
+    assert!(params.as_str().contains("ssid=ff00fe"));
+}
+
+#[test]
+fn a_configurator_is_added_and_its_key_read_back() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("DPP_CONFIGURATOR_ADD", "2\n"),
+            ("DPP_CONFIGURATOR_GET_KEY 2", "30570201010420...\n"),
+            ("DPP_CONFIGURATOR_REMOVE 2", "OK\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let id = wpa
+        .send(dpp::configurator_add(&Params::new()), &mut buf)
+        .unwrap();
+    assert_eq!(id, ConfiguratorId(2));
+
+    let key = wpa.send(dpp::configurator_get_key(id), &mut buf).unwrap();
+    assert_eq!(key, "30570201010420...");
+
+    wpa.send(dpp::configurator_remove(id), &mut buf).unwrap();
+}
+
+#[test]
+fn a_refused_add_is_an_error_rather_than_an_id() {
+    let fake =
+        FakeSupplicant::new("wlan0", replies(vec![("DPP_CONFIGURATOR_ADD", "FAIL\n")])).unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    assert!(wpa
+        .send(dpp::configurator_add(&Params::new()), &mut buf)
+        .is_err());
+}
+
+#[test]
+fn the_onboarding_commands_read_as_the_daemon_documents_them() {
+    let ssid = Ssid::try_from(&b"example"[..]).unwrap();
+    let channel = OperatingChannel::try_from(2412).unwrap();
+
+    let bootstrap = Params::new()
+        .set("type", "qrcode")
+        .set("mac", "001122334455")
+        .set("chan", channel);
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            (
+                "DPP_BOOTSTRAP_GEN type=qrcode mac=001122334455 chan=81/1",
+                "1\n",
+            ),
+            (
+                "DPP_BOOTSTRAP_GET_URI 1",
+                "DPP:C:81/1;M:001122334455;K:MDkw...;;\n",
+            ),
+            ("DPP_LISTEN 2412", "OK\n"),
+            ("DPP_STOP_LISTEN", "OK\n"),
+            (
+                "DPP_AUTH_INIT peer=1 conf=sta-sae ssid=6578616d706c65 pass=7365637265743132",
+                "OK\n",
+            ),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    let id = wpa.send(dpp::bootstrap_gen(&bootstrap), &mut buf).unwrap();
+    let uri = wpa.send(dpp::bootstrap_get_uri(id), &mut buf).unwrap();
+    assert!(uri.starts_with("DPP:C:81/1;"));
+
+    wpa.send(dpp::listen(2412, &Params::new()), &mut buf)
+        .unwrap();
+    wpa.send(dpp::stop_listen(), &mut buf).unwrap();
+
+    let provision = Params::new()
+        .set("peer", id)
+        .network(DppConf::StaSae, &ssid, Credential::Passphrase("secret12"))
+        .unwrap();
+    wpa.send(dpp::auth_init(&provision), &mut buf).unwrap();
+
+    assert_eq!(fake.received().len(), 5);
+}

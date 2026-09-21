@@ -11,6 +11,8 @@ use crate::reply::{
     addressed, Bss, BssMask, Network, P2pPeer, PmksaEntry, ScanResult, SignalPoll, Station, Status,
     Vars,
 };
+use core::marker::PhantomData;
+use core::str::FromStr;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -655,5 +657,93 @@ impl NetworkCursor {
             self.seen.insert(network.id.0);
         }
         fresh
+    }
+}
+
+impl Ok_ {
+    /// A command that answers `OK` or `FAIL`.
+    pub fn new(text: String) -> Self {
+        Ok_(text)
+    }
+}
+
+/// A command whose reply is an identifier and nothing else.
+#[derive(Debug, Clone)]
+pub struct ReturnsId<T>(String, PhantomData<T>);
+
+impl<T> ReturnsId<T> {
+    /// Build it from the command text.
+    pub fn new(text: String) -> Self {
+        ReturnsId(text, PhantomData)
+    }
+}
+
+impl<T: FromStr> Command for ReturnsId<T> {
+    type Output<'a> = T;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+
+    fn parse(&self, reply: &str) -> Result<T> {
+        // FAIL, UNKNOWN COMMAND and anything else that is not a number all
+        // mean the same thing here: no id was created
+        reply.trim().parse().map_err(|_| Error::Refused {
+            command: self.0.clone(),
+            reply: reply.trim().to_owned(),
+        })
+    }
+}
+
+/// A command whose reply is a line of text - a URI, a key.
+#[derive(Debug, Clone)]
+pub struct ReturnsText(String);
+
+impl ReturnsText {
+    /// Build it from the command text.
+    pub fn new(text: String) -> Self {
+        ReturnsText(text)
+    }
+}
+
+impl Command for ReturnsText {
+    type Output<'a> = &'a str;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<&'a str> {
+        let text = reply.trim();
+        if text.starts_with(REPLY_FAIL) || text.starts_with(REPLY_UNKNOWN) {
+            return Err(Error::Refused {
+                command: self.0.clone(),
+                reply: text.to_owned(),
+            });
+        }
+        Ok(text)
+    }
+}
+
+/// A command whose reply is a `variable=value` block.
+#[derive(Debug, Clone)]
+pub struct GetVars(String);
+
+impl GetVars {
+    /// Build it from the command text.
+    pub fn new(text: String) -> Self {
+        GetVars(text)
+    }
+}
+
+impl Command for GetVars {
+    type Output<'a> = Vars<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<Vars<'a>> {
+        Ok(Vars::new(reply))
     }
 }
