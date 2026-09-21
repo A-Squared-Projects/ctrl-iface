@@ -3,7 +3,9 @@
 mod support;
 
 use ctrl_iface::event::View;
-use ctrl_iface::{BssMask, Buf, Client, Error, Event, ScanResult, Ssid, SsidTempDisabled};
+use ctrl_iface::{
+    BssMask, Buf, Client, Error, Event, EventKind, ScanResult, Ssid, SsidTempDisabled,
+};
 use std::time::Duration;
 use support::{replies, silence, FakeSupplicant};
 
@@ -285,4 +287,28 @@ fn a_quoted_value_keeps_its_spaces() {
     assert_eq!(event.variables().get("reason"), Some("WRONG_KEY"));
     // Exact where a substring check is not
     assert_eq!(event.variables().get("id"), Some("0"));
+}
+
+#[test]
+fn a_known_name_is_a_value_and_an_unknown_one_survives_verbatim() {
+    let known = Event::parse("<3>CTRL-EVENT-CONNECTED - Connection to 00:11:22 completed");
+    assert_eq!(known.kind(), EventKind::CtrlEventConnected);
+
+    // An underscore is part of a name, not a separator
+    let underscored = Event::parse("<3>AP-NO_IR ");
+    assert_eq!(underscored.kind(), EventKind::ApNoIr);
+
+    // A name added upstream after this list was generated costs a variant,
+    // never the event
+    let future = Event::parse("<3>CTRL-EVENT-SOMETHING-NEW foo=1");
+    assert_eq!(future.kind(), EventKind::Other("CTRL-EVENT-SOMETHING-NEW"));
+    assert_eq!(future.kind().as_str(), "CTRL-EVENT-SOMETHING-NEW");
+    assert_eq!(future.variables().get("foo"), Some("1"));
+
+    // Round trip, for every name in the generated list
+    assert_eq!(EventKind::from_name("DPP-TX").as_str(), "DPP-TX");
+    assert_eq!(
+        EventKind::from_name("STA-OPMODE-N_SS-CHANGED"),
+        EventKind::StaOpmodeNSsChanged
+    );
 }

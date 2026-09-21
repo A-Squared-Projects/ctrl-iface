@@ -14,6 +14,10 @@
 //! space-separated `key=value` pairs, but some are prose and one is a bare
 //! number.
 
+mod generated;
+
+pub use generated::EventKind;
+
 use crate::error::ParseError;
 use crate::ssid::Ssid;
 
@@ -86,6 +90,16 @@ impl<'a> Event<'a> {
             params,
             raw,
         }
+    }
+
+    /// The event name as a value, for matching.
+    ///
+    /// A name this crate has never heard of comes back as
+    /// [`EventKind::Other`] rather than being lost - this interface gains
+    /// messages between releases, and a caller filtering on the name is
+    /// better placed to ignore them than this crate is.
+    pub fn kind(&self) -> EventKind<'a> {
+        EventKind::from_name(self.name)
     }
 
     /// True if this is a request for information from the user, e.g.

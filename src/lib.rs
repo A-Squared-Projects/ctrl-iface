@@ -86,7 +86,7 @@ pub use command::{Command, Reply, ScanResults};
 #[cfg(feature = "async")]
 pub use asynchronous::{AsyncAttachError, AsyncAttached, AsyncBssWalk, AsyncClient};
 pub use error::{Error, ParseError, Result};
-pub use event::{Disconnected, Event, Priority, SsidTempDisabled, View};
+pub use event::{Disconnected, Event, EventKind, Priority, SsidTempDisabled, View};
 pub use reply::{Bss, BssMask, ScanResult, Status, Vars};
 pub use ssid::{printf_decode, quote, Ssid};
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};
