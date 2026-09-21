@@ -15,18 +15,154 @@
 
 mod plan;
 
+use clap::{Args, Parser, Subcommand};
 use ctrl_iface::event::View;
 use ctrl_iface::{
     Attached, Buf, Client, Error, EventKind, NetworkId, Security, Ssid, SsidTempDisabled,
 };
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
-const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long to wait for the daemon to say a scan finished.
+///
+/// Not a flag: a scan takes as long as the radio takes, and a caller wanting
+/// to tune this wants `--timeout` on the commands instead.
+const SCAN_WAIT: Duration = Duration::from_secs(20);
+
+/// A small wpa_supplicant client.
+#[derive(Debug, Parser)]
+#[command(name = "wpa", version, about, long_about = None)]
+struct Cli {
+    /// Interface to talk to.
+    #[arg(short, long, default_value = "wlan0", global = true)]
+    iface: String,
+
+    /// Where the daemon keeps its interface sockets.
+    #[arg(long, value_name = "DIR", global = true)]
+    ctrl_dir: Option<PathBuf>,
+
+    /// Address a control socket directly, rather than by interface name.
+    ///
+    /// This is how to reach the global socket wpa_supplicant is given with
+    /// `-g`, or a socket somewhere unusual.
+    #[arg(long, value_name = "SOCKET", global = true, conflicts_with_all = ["iface", "ctrl_dir"])]
+    path: Option<PathBuf>,
+
+    /// Seconds to wait for a reply before giving up on a command.
+    #[arg(long, value_name = "SECONDS", default_value_t = 5, global = true)]
+    timeout: u64,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Trigger a scan and list what is on air.
+    Scan,
+
+    /// Configure a network and select it.
+    Join(Join),
+
+    /// The current association.
+    Status,
+
+    /// Print events until interrupted.
+    Monitor,
+
+    /// Remove a configured network.
+    Forget {
+        #[command(flatten)]
+        target: Target,
+    },
+}
+
+/// An SSID for a person.
+///
+/// Its text where the octets are UTF-8, and the daemon's own escaping where
+/// they are not - never a lossy rendering, under which two different networks
+/// could look identical.
+fn show(ssid: &Ssid) -> String {
+    if ssid.is_empty() {
+        return String::from("<hidden>");
+    }
+    match ssid.to_str() {
+        Some(text) => text.to_owned(),
+        None => format!("<{}>", ssid.escaped()),
+    }
+}
+
+/// An SSID typed as text.
+fn ssid_from_text(text: &str) -> Result<Ssid, String> {
+    Ssid::try_from(text.as_bytes()).map_err(|error| error.to_string())
+}
+
+/// An SSID given as hex, for a name that is not text.
+///
+/// `from_config` reads the configuration spelling, of which bare hex is one -
+/// the same parser the daemon uses.
+fn ssid_from_hex(hex: &str) -> Result<Ssid, String> {
+    Ssid::from_config(hex).map_err(|error| error.to_string())
+}
+
+/// Which network, named either way an SSID can be spelled.
+///
+/// Both are parsed while the arguments are read, so a name too long or hex
+/// that is not hex is reported with the usage and before any socket is
+/// opened.
+#[derive(Debug, Args)]
+struct Target {
+    /// The network name, as text.
+    #[arg(
+        required_unless_present = "hex",
+        conflicts_with = "hex",
+        value_parser = ssid_from_text
+    )]
+    ssid: Option<Ssid>,
+
+    /// The network name as hex, for a name that is not text.
+    ///
+    /// An SSID is 0-32 arbitrary octets and need not be UTF-8 at all, so a
+    /// name that cannot be typed is given this way instead.
+    #[arg(long, value_name = "HEX", value_parser = ssid_from_hex)]
+    hex: Option<Ssid>,
+}
+
+impl Target {
+    /// The octets, however the name was spelled. clap has already insisted
+    /// on exactly one of the two.
+    fn ssid(&self) -> Ssid {
+        self.hex
+            .or(self.ssid)
+            .expect("clap requires one of the two")
+    }
+}
+
+#[derive(Debug, Args)]
+struct Join {
+    #[command(flatten)]
+    target: Target,
+
+    /// The passphrase, or 64 hex characters for a derived key.
+    ///
+    /// Prefer the environment variable: a command line is readable by any
+    /// process on the machine.
+    #[arg(short, long, env = "WPA_PASSPHRASE", hide_env_values = true)]
+    passphrase: Option<String>,
+
+    /// The AP does not broadcast its name.
+    #[arg(long)]
+    hidden: bool,
+
+    /// Seconds to wait for the association to complete.
+    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+    wait: u64,
+}
 
 fn main() -> ExitCode {
-    match run() {
+    let cli = Cli::parse();
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
@@ -35,81 +171,17 @@ fn main() -> ExitCode {
     }
 }
 
-struct Args {
-    iface: String,
-    path: Option<String>,
-    ctrl_dir: Option<String>,
-    command: String,
-    target: Option<String>,
-    secret: Option<String>,
-    hex: bool,
-    hidden: bool,
-}
-
-fn usage() -> String {
-    String::from(
-        "usage: wpa [--iface NAME] [--ctrl-dir DIR] [--path SOCKET] <command>\n\
-         \n\
-         commands:\n  \
-           scan                       trigger a scan and list what is on air\n  \
-           join TARGET [options]      configure and select a network\n  \
-           status                     the current association\n  \
-           monitor                    print events until interrupted\n  \
-           forget TARGET              remove a configured network\n\
-         \n\
-         join options:\n  \
-           --passphrase SECRET        a passphrase, or 64 hex for a derived key\n  \
-           --hex                      TARGET is a hex SSID rather than text\n  \
-           --hidden                   the AP does not broadcast its name",
-    )
-}
-
-fn parse_args() -> Result<Args, String> {
-    let mut args = Args {
-        iface: String::from("wlan0"),
-        path: None,
-        ctrl_dir: None,
-        command: String::new(),
-        target: None,
-        secret: None,
-        hex: false,
-        hidden: false,
-    };
-    let mut positional = Vec::new();
-    let mut argv = std::env::args().skip(1);
-
-    while let Some(arg) = argv.next() {
-        let mut value = |name: &str| argv.next().ok_or(format!("{name} needs a value"));
-        match arg.as_str() {
-            "--iface" | "-i" => args.iface = value("--iface")?,
-            "--ctrl-dir" => args.ctrl_dir = Some(value("--ctrl-dir")?),
-            "--path" => args.path = Some(value("--path")?),
-            "--passphrase" | "-p" => args.secret = Some(value("--passphrase")?),
-            "--hex" => args.hex = true,
-            "--hidden" => args.hidden = true,
-            "--help" | "-h" => return Err(usage()),
-            other if other.starts_with('-') => return Err(format!("unknown option {other}")),
-            other => positional.push(other.to_owned()),
-        }
-    }
-
-    let mut positional = positional.into_iter();
-    args.command = positional.next().ok_or_else(usage)?;
-    args.target = positional.next();
-    Ok(args)
-}
-
 /// Open the command connection and a second, attached, for events.
 ///
 /// Two connections is what the protocol documentation recommends: a
 /// command's reply is then never interleaved with an event.
-fn open(args: &Args) -> Result<(Client, Attached, Buf, Buf), Error> {
+fn open(cli: &Cli) -> Result<(Client, Attached, Buf, Buf), Error> {
     let builder = || {
-        let mut builder = Client::builder();
-        if let Some(dir) = &args.ctrl_dir {
+        let mut builder = Client::builder().timeout(Duration::from_secs(cli.timeout));
+        if let Some(dir) = &cli.ctrl_dir {
             builder = builder.ctrl_dir(dir);
         }
-        if let Some(path) = &args.path {
+        if let Some(path) = &cli.path {
             builder = builder.path(path);
         }
         builder
@@ -118,56 +190,41 @@ fn open(args: &Args) -> Result<(Client, Attached, Buf, Buf), Error> {
     let mut buf = Buf::new();
     let mut events = Buf::new();
 
-    let mut commands = builder().open(&args.iface)?;
+    let mut commands = builder().open(&cli.iface)?;
     if !commands.ping(&mut buf)? {
         eprintln!("warning: the daemon answered PING with something else");
     }
 
     let monitor = builder()
-        .open(&args.iface)?
+        .open(&cli.iface)?
         .attach(&mut events)
         .map_err(|failed| failed.source)?;
 
     Ok((commands, monitor, buf, events))
 }
 
-fn run() -> Result<(), String> {
-    let args = parse_args()?;
+fn run(cli: Cli) -> Result<(), String> {
     let (mut wpa, mut monitor, mut buf, mut events) =
-        open(&args).map_err(|error| error.to_string())?;
+        open(&cli).map_err(|error| error.to_string())?;
 
-    match args.command.as_str() {
-        "scan" => scan(&mut wpa, &mut monitor, &mut buf, &mut events),
-        "status" => status(&mut wpa, &mut buf),
-        "monitor" => watch(&mut monitor, &mut events),
-        "join" => {
-            let target = args.target.as_deref().ok_or("join needs a target SSID")?;
-            let ssid = read_ssid(target, args.hex)?;
-            join(
+    match &cli.command {
+        Command::Scan => scan(&mut wpa, &mut monitor, &mut buf, &mut events),
+        Command::Status => status(&mut wpa, &mut buf),
+        Command::Monitor => watch(&mut monitor, &mut events),
+        Command::Forget { target } => forget(&mut wpa, &mut buf, target.ssid()),
+        Command::Join(join) => {
+            let ssid = join.target.ssid();
+            join_network(
                 &mut wpa,
                 &mut monitor,
                 &mut buf,
                 &mut events,
                 ssid,
-                args.secret.as_deref(),
-                args.hidden,
+                join.passphrase.as_deref(),
+                join.hidden,
+                Duration::from_secs(join.wait),
             )
         }
-        "forget" => {
-            let target = args.target.as_deref().ok_or("forget needs a target SSID")?;
-            forget(&mut wpa, &mut buf, read_ssid(target, args.hex)?)
-        }
-        other => Err(format!("unknown command {other:?}\n\n{}", usage())),
-    }
-}
-
-/// An SSID from the command line: text, or hex where the name is not text.
-fn read_ssid(target: &str, hex: bool) -> Result<Ssid, String> {
-    match hex {
-        // from_config reads the configuration spelling, of which bare hex is
-        // one - the same parser the daemon uses
-        true => Ssid::from_config(target).map_err(|error| format!("{target:?}: {error}")),
-        false => Ssid::try_from(target.as_bytes()).map_err(|error| error.to_string()),
     }
 }
 
@@ -201,7 +258,7 @@ fn trigger_scan(
         Err(error) => return Err(error.to_string()),
     }
 
-    let deadline = Instant::now() + SCAN_TIMEOUT;
+    let deadline = Instant::now() + SCAN_WAIT;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Some(event) = monitor
@@ -232,15 +289,7 @@ fn report(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
                 Err(unsupported) => format!("unsupported: {}", unsupported.reason()),
             };
             let name = match result.ssid() {
-                // Show the daemon's own escaping for a name that is not text,
-                // rather than a lossy rendering two networks could share
-                Ok(ssid) => match ssid.is_empty() {
-                    true => String::from("<hidden>"),
-                    false => ssid
-                        .to_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("<{}>", ssid.escaped())),
-                },
+                Ok(ssid) => show(&ssid),
                 Err(error) => format!("<unreadable: {error}>"),
             };
             (
@@ -267,7 +316,7 @@ fn report(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn join(
+fn join_network(
     wpa: &mut Client,
     monitor: &mut Attached,
     buf: &mut Buf,
@@ -275,6 +324,7 @@ fn join(
     ssid: Ssid,
     secret: Option<&str>,
     hidden: bool,
+    wait: Duration,
 ) -> Result<(), String> {
     trigger_scan(wpa, monitor, buf, events)?;
 
@@ -313,7 +363,7 @@ fn join(
         }
     };
 
-    println!("{} is {}", ssid.escaped(), variant.label());
+    println!("{} is {}", show(&ssid), variant.label());
 
     let settings = plan::settings(variant, &ssid, secret, hidden).map_err(describe_refusal)?;
 
@@ -338,7 +388,7 @@ fn join(
 
     wpa.select_network(id, buf)
         .map_err(|error| error.to_string())?;
-    watch_join(monitor, events, id)
+    watch_join(monitor, events, id, wait)
 }
 
 fn describe_refusal(refused: plan::Refused) -> String {
@@ -370,8 +420,13 @@ fn existing(wpa: &mut Client, buf: &mut Buf, ssid: &Ssid) -> Result<Option<Netwo
 }
 
 /// Watch the join until it succeeds, fails, or nothing more is said.
-fn watch_join(monitor: &mut Attached, events: &mut Buf, id: NetworkId) -> Result<(), String> {
-    let deadline = Instant::now() + JOIN_TIMEOUT;
+fn watch_join(
+    monitor: &mut Attached,
+    events: &mut Buf,
+    id: NetworkId,
+    wait: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Some(event) = monitor
@@ -419,7 +474,7 @@ fn watch_join(monitor: &mut Attached, events: &mut Buf, id: NetworkId) -> Result
 
 fn forget(wpa: &mut Client, buf: &mut Buf, ssid: Ssid) -> Result<(), String> {
     let Some(id) = existing(wpa, buf, &ssid)? else {
-        return Err(format!("no network configured for {}", ssid.escaped()));
+        return Err(format!("no network configured for {}", show(&ssid)));
     };
     wpa.remove_network(id, buf)
         .map_err(|error| error.to_string())?;
@@ -433,7 +488,7 @@ fn status(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
         let status = wpa.status(buf).map_err(|error| error.to_string())?;
         let state = status.wpa_state().unwrap_or("UNKNOWN");
         match status.ssid().map_err(|error| error.to_string())? {
-            Some(ssid) => println!("{state} on {}", ssid.escaped()),
+            Some(ssid) => println!("{state} on {}", show(&ssid)),
             None => println!("{state}, not associated"),
         }
         if let Some(bssid) = status.bssid() {

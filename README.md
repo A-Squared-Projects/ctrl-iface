@@ -188,10 +188,17 @@ guest                              -66    5200  02:00:00:00:04:00  open
 corp                               -70    2462  02:00:00:00:05:00  unsupported: 802.1X
 ancient                            -75    2412  02:00:00:00:06:00  unsupported: WEP
 
-$ cargo run --example wpa -- --iface wlan0 join home --passphrase hunter2hunter2
+$ WPA_PASSPHRASE=hunter2hunter2 cargo run --example wpa -- --iface wlan0 join home
 home is WPA2/WPA3
 connected: - Connection to 02:00:00:00:01:00 completed
 ```
+
+`--passphrase` is accepted too, but the environment variable is better: a
+command line is readable by any process on the machine. A name that is not
+text is given as `--hex 436166c3a9` rather than typed.
+
+The example uses [clap](https://docs.rs/clap) — a dev-dependency, so it is
+not in the tree a consumer of the library gets, which stays at four crates.
 
 The decision of *what to configure* lives in the example, not the library —
 whether to touch WEP, what to do about an enterprise network, and which of
