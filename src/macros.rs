@@ -99,6 +99,35 @@ macro_rules! for_each_command {
             /// is not a failure so much as an answer.
             scan() -> () = Ok_(String::from("SCAN"));
 
+            /// Ask the access point to admit a traffic stream.
+            ///
+            /// WMM admission control, which is present unless the daemon was
+            /// built with `CONFIG_NO_WMM_AC`.
+            wmm_ac_addts(traffic: $crate::qos::Traffic) -> () = $crate::qos::addts(traffic);
+
+            /// Tear an admitted traffic stream down.
+            wmm_ac_delts(tsid: $crate::qos::Tsid) -> () = $crate::qos::delts(tsid);
+
+            /// The access categories, and the streams admitted on them.
+            wmm_ac_status() -> WmmStatus<$lt> = $crate::qos::status();
+
+            /// Mirrored Stream Classification Service: ask the access point
+            /// to apply this device's uplink classification to the downlink
+            /// traffic of the same stream.
+            mscs(request: $crate::qos::MscsRequest<'_>) -> () = $crate::qos::mscs(request);
+
+            /// Ask the access point for its DSCP policies, for one domain
+            /// name or, with `None`, for all of them.
+            dscp_query(domain_name: Option<&str>) -> () =
+                $crate::qos::dscp_query(domain_name);
+
+            /// Report what became of the access point's DSCP policies.
+            ///
+            /// `more` says another response follows, so the access point
+            /// knows not to act until the last one arrives.
+            dscp_resp(response: $crate::qos::DscpResponse<'_>, more: bool) -> () =
+                $crate::qos::dscp_resp(response, more);
+
             /// Abort a scan already in progress.
             abort_scan() -> () = Ok_(String::from("ABORT_SCAN"));
 

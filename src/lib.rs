@@ -84,6 +84,7 @@ pub mod id;
 pub mod nan;
 pub mod p2p;
 pub mod params;
+pub mod qos;
 pub mod reply;
 pub mod security;
 pub mod ssid;
@@ -113,6 +114,10 @@ pub use id::{
 pub use p2p::{
     Apsd, Asp, AspProvision, AutoAccept, ConcurrencyPreference, ConnectionCapability, Dira,
     FreqRange, PeerAddress, Presence, PresenceRequest, Service, ServiceKey, Setting,
+};
+pub use qos::{
+    Direction, DscpResponse, Mscs, MscsRequest, PolicyStatus, Traffic, Tsid, UserPriority,
+    WmmStatus,
 };
 pub use reply::{
     Bss, BssMask, Cred, DriverFlags, Links, LogLevel, LogSettings, Network, P2pPeer, Pairs,

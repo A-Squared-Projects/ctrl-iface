@@ -247,6 +247,42 @@ contain spaces, so the per-line records are read as `Pairs`. A daemon with NAN
 not started answers `FAIL`, which is a state rather than an error — `started()`
 reads it back as false.
 
+## Quality of service
+
+WMM admission control and the newer stream classification. Unlike the other
+optional families these are in a stock daemon: their guards are `#ifndef
+CONFIG_NO_WMM_AC` and `#ifndef CONFIG_NO_ROBUST_AV`, so they are compiled
+*out* rather than in.
+
+```rust
+use ctrl_iface::qos::{Direction, Traffic, Tsid, UserPriority};
+
+wpa.wmm_ac_addts(
+    Traffic::new(Tsid::try_from(5)?, UserPriority::try_from(6)?, Direction::Uplink)
+        .nominal_msdu_size(1500, false)
+        .mean_data_rate(1_000_000),
+    &mut buf,
+)?;
+```
+
+A TSID and a user priority are both three bits, and the daemon answers the
+same bare `FAIL` for one out of range as for a stream the access point
+refused — the one thing worth telling apart before the command goes out. The
+direction is a bare word rather than a `key=value`, and so is
+`fixed_nominal_msdu`, which the daemon has no way to spell as off.
+
+`MSCS add` and `change` require all four of `up_bitmap`, `up_limit`,
+`stream_timeout` and `frame_classifier` — each is looked up with `os_strstr`
+and its absence fails the command. `up_bitmap` goes through `hex2byte`, so
+it is always written as two digits. `MSCS remove` is matched on its own and
+takes none of them, which `MscsRequest` makes structural.
+
+`WMM_AC_STATUS` is the one reply in the interface that is prose rather than
+a machine format — a sentence, a line per access category, then tab-indented
+blocks per stream. It is kept as text with an `enabled()` for the single fact
+it states plainly; a parser for the rest would report a reworded line as an
+absent stream.
+
 ## Async
 
 The `async` feature adds `AsyncClient`, a tokio driver over the same commands,
