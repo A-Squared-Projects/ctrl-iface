@@ -85,6 +85,7 @@ pub mod mesh;
 pub mod nan;
 pub mod p2p;
 pub mod params;
+pub mod pasn;
 pub mod qos;
 pub mod reply;
 pub mod security;
@@ -116,6 +117,7 @@ pub use p2p::{
     Apsd, Asp, AspProvision, AutoAccept, ConcurrencyPreference, ConnectionCapability, Dira,
     FreqRange, PeerAddress, Presence, PresenceRequest, Service, ServiceKey, Setting,
 };
+pub use pasn::{Akm, Cache, CacheEntry, Cipher};
 pub use qos::{
     Classifier, Descriptor, Direction, DscpResponse, Ip, IpVersion, Mscs, MscsRequest,
     PolicyStatus, ProtocolFilter, QosCharacteristics, Stream, StreamDirection, TclasProcessing,

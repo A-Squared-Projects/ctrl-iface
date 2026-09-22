@@ -274,6 +274,36 @@ top of `CONFIG_MESH`, so a daemon can answer the other six and
 rather than a request the daemon declined, and the two now read as different
 errors.
 
+## PASN
+
+Pre-Association Security Negotiation: a key with an access point this device
+never associates to, established over authentication frames alone. It is what
+secure FTM ranging and 802.11az are built on, and the keys it produces live
+in a cache nothing else in the interface exposes.
+
+```rust
+use ctrl_iface::pasn::{Akm, Cipher, Start};
+
+wpa.pasn_start(Start::new(bssid, Akm::Pasn, Cipher::Ccmp, 19), &mut buf)?;
+for entry in wpa.ptksa_cache_list(&mut buf)?.iter() {
+    println!("{} {} {}s", entry.address, entry.cipher, entry.expiration);
+}
+```
+
+`akmp=` and `cipher=` are matched as whole tokens against closed lists, so a
+name spelled differently is an invalid parameter rather than a near miss —
+`Akm` and `Cipher` carry the eight and four the daemon knows. Which of them a
+given build accepts is narrower still: `FT-*` needs `CONFIG_IEEE80211R`,
+`SAE*` needs `CONFIG_SAE`, `FILS-*` needs `CONFIG_FILS`.
+
+`PTKSA_CACHE_LIST` is the one table in the interface separated by spaces and
+headed by a sentence rather than by its column names, so it gets its own
+parser rather than `table()`. A row whose exchange derived no KDK is a field
+short rather than malformed — the daemon writes the separator either way.
+
+It is also the one command that answers with live temporal keys. Worth
+deciding deliberately what a caller does with the reply.
+
 ## Quality of service
 
 WMM admission control and the newer stream classification. Unlike the other

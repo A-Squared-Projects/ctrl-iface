@@ -244,6 +244,26 @@ macro_rules! for_each_command {
             /// Start RSN pre-authentication with a BSSID.
             preauth(bssid: &str) -> () = Ok_(format!("PREAUTH {bssid}"));
 
+            /// Negotiate a key with an access point without associating to
+            /// it.
+            ///
+            /// Pre-Association Security Negotiation, which is what secure
+            /// ranging is built on. Needs `CONFIG_PASN`.
+            pasn_start(request: $crate::pasn::Start<'_>) -> () = $crate::pasn::start(request);
+
+            /// Abandon the PASN exchanges in flight.
+            pasn_stop() -> () = $crate::pasn::stop();
+
+            /// Tear down an established PASN association.
+            pasn_deauthenticate(bssid: &str) -> () = $crate::pasn::deauthenticate(bssid);
+
+            /// The keys PASN has established.
+            ///
+            /// The only command in the interface that answers with live
+            /// temporal keys, so what a caller does with the reply is worth
+            /// deciding deliberately.
+            ptksa_cache_list() -> Cache<$lt> = $crate::pasn::cache_list();
+
             /// Read one global configuration variable.
             get(variable: &str) -> &$lt str =
                 $crate::command::ReturnsText::new(format!("GET {variable}"));
