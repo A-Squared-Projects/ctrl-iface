@@ -468,10 +468,7 @@ impl Command for AddNetwork {
     }
 
     fn parse(&self, reply: &str) -> Result<NetworkId> {
-        reply.trim().parse().map_err(|_| Error::Refused {
-            command: String::from("ADD_NETWORK"),
-            reply: reply.trim().to_owned(),
-        })
+        read_id("ADD_NETWORK", reply)
     }
 }
 
@@ -492,14 +489,7 @@ impl Command for GetNetwork<'_> {
     }
 
     fn parse<'a>(&self, reply: &'a str) -> Result<&'a str> {
-        let text = reply.trim();
-        if text.starts_with(REPLY_FAIL) || text.starts_with(REPLY_UNKNOWN) {
-            return Err(Error::Refused {
-                command: self.to_command().into_owned(),
-                reply: text.to_owned(),
-            });
-        }
-        Ok(text)
+        read_text(&self.to_command(), reply)
     }
 }
 
@@ -686,12 +676,7 @@ impl<T: FromStr> Command for ReturnsId<T> {
     }
 
     fn parse(&self, reply: &str) -> Result<T> {
-        // FAIL, UNKNOWN COMMAND and anything else that is not a number all
-        // mean the same thing here: no id was created
-        reply.trim().parse().map_err(|_| Error::Refused {
-            command: self.0.clone(),
-            reply: reply.trim().to_owned(),
-        })
+        read_id(&self.0, reply)
     }
 }
 
@@ -722,16 +707,43 @@ impl Command for ReturnsText {
 /// PIN, a query identifier.
 ///
 /// A refusal is still a refusal: `FAIL` and `UNKNOWN COMMAND` are errors
-/// rather than the text they look like.
+/// rather than the text they look like, and they are told apart the way
+/// [`classify`] tells them apart. The remedies differ: a daemon built
+/// without the feature answers `UNKNOWN COMMAND` to every command in it,
+/// which is worth knowing from one command rather than discovering across
+/// several.
 pub fn read_text<'a>(command: &str, reply: &'a str) -> Result<&'a str> {
     let text = reply.trim();
-    if text.starts_with(REPLY_FAIL) || text.starts_with(REPLY_UNKNOWN) {
+    if text.starts_with(REPLY_UNKNOWN) {
+        return Err(Error::UnknownCommand {
+            command: command.to_owned(),
+        });
+    }
+    if text.starts_with(REPLY_FAIL) {
         return Err(Error::Refused {
             command: command.to_owned(),
             reply: text.to_owned(),
         });
     }
     Ok(text)
+}
+
+/// Read a reply that is an identifier and nothing else.
+///
+/// No id was created either way, but the remedies differ, so `UNKNOWN
+/// COMMAND` is told from a refusal exactly as [`read_text`] tells them
+/// apart. Anything else that is not a number is this command's own answer.
+pub fn read_id<T: FromStr>(command: &str, reply: &str) -> Result<T> {
+    let text = reply.trim();
+    if text.starts_with(REPLY_UNKNOWN) {
+        return Err(Error::UnknownCommand {
+            command: command.to_owned(),
+        });
+    }
+    text.parse().map_err(|_| Error::Refused {
+        command: command.to_owned(),
+        reply: text.to_owned(),
+    })
 }
 
 /// A command whose reply is a `variable=value` block.
@@ -979,10 +991,7 @@ impl Command for AddCred {
     }
 
     fn parse(&self, reply: &str) -> Result<CredId> {
-        reply.trim().parse().map_err(|_| Error::Refused {
-            command: String::from("ADD_CRED"),
-            reply: reply.trim().to_owned(),
-        })
+        read_id("ADD_CRED", reply)
     }
 }
 

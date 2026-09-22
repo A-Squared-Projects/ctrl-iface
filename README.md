@@ -247,6 +247,33 @@ contain spaces, so the per-line records are read as `Pairs`. A daemon with NAN
 not started answers `FAIL`, which is a state rather than an error — `started()`
 reads it back as false.
 
+## Mesh
+
+802.11s. Every node forwards for the others and peering is largely
+autonomous, so the eight commands are setup and exceptions — a caller spends
+most of its time reading `MESH-PEER-CONNECTED`, `MESH-SAE-AUTH-FAILURE` and
+the rest.
+
+```rust
+// The daemon names the interface when the caller does not, and that name is
+// what leaving needs back
+let ifname = wpa.mesh_interface_add(None, &mut buf)?.to_owned();
+wpa.mesh_group_add(NetworkId(0), &mut buf)?;
+wpa.mesh_group_remove(&ifname, &mut buf)?;
+```
+
+A mesh is joined by network id and left by interface name — the one
+asymmetry in the pair, and why that reply is worth keeping. `MESH_GROUP_ADD`
+takes no parameters of its own: the daemon looks the id up and refuses it
+unless the network is a mesh with `key_mgmt` of `NONE`, `SAE` or
+`SAE-EXT-KEY`, so the mesh is described with `SET_NETWORK` first.
+
+`MESH_PMKSA_GET` and `MESH_PMKSA_ADD` need `CONFIG_PMKSA_CACHE_EXTERNAL` on
+top of `CONFIG_MESH`, so a daemon can answer the other six and
+`UNKNOWN COMMAND` to those two — which is a build this crate cannot use
+rather than a request the daemon declined, and the two now read as different
+errors.
+
 ## Quality of service
 
 WMM admission control and the newer stream classification. Unlike the other

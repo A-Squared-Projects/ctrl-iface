@@ -81,6 +81,7 @@ pub mod dpp;
 pub mod error;
 pub mod event;
 pub mod id;
+pub mod mesh;
 pub mod nan;
 pub mod p2p;
 pub mod params;

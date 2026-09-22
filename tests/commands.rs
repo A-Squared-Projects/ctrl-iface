@@ -585,3 +585,39 @@ fn a_variable_is_copied_between_networks_without_being_read() {
     .unwrap();
     wpa.abort_scan(&mut buf).unwrap();
 }
+
+#[test]
+fn a_daemon_that_lacks_a_feature_is_told_from_one_that_said_no() {
+    // classify() has always distinguished these; the text and id readers
+    // collapsed both into Refused, which hid exactly the case the variant
+    // exists for - a build without the feature answers UNKNOWN COMMAND to
+    // every command in it
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![
+            ("GET country", "UNKNOWN COMMAND\n"),
+            ("IFNAME", "FAIL\n"),
+            ("ADD_NETWORK", "UNKNOWN COMMAND\n"),
+            ("SAVE_CONFIG", "UNKNOWN COMMAND\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    assert!(matches!(
+        wpa.get("country", &mut buf),
+        Err(ctrl_iface::Error::UnknownCommand { .. })
+    ));
+    assert!(matches!(
+        wpa.ifname(&mut buf),
+        Err(ctrl_iface::Error::Refused { .. })
+    ));
+    assert!(matches!(
+        wpa.add_network(&mut buf),
+        Err(ctrl_iface::Error::UnknownCommand { .. })
+    ));
+    assert!(matches!(
+        wpa.save_config(&mut buf),
+        Err(ctrl_iface::Error::UnknownCommand { .. })
+    ));
+}

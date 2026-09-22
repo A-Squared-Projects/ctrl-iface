@@ -422,6 +422,41 @@ macro_rules! for_each_command {
             /// How many scans a BSS may go unseen before it is dropped.
             bss_expire_count(count: u32) -> () = Ok_(format!("BSS_EXPIRE_COUNT {count}"));
 
+            /// Create a virtual interface for a mesh, answering its name.
+            ///
+            /// The daemon names it when the caller does not, and that name
+            /// is what [`mesh_group_remove`](Self::mesh_group_remove) needs.
+            mesh_interface_add(ifname: Option<&str>) -> &$lt str =
+                $crate::mesh::interface_add(ifname);
+
+            /// Join a mesh, using a configured network.
+            ///
+            /// Refused unless the network's `mode` is mesh and its
+            /// `key_mgmt` is `NONE`, `SAE` or `SAE-EXT-KEY`.
+            mesh_group_add(id: NetworkId) -> () = $crate::mesh::group_add(id);
+
+            /// Leave a mesh, by interface name rather than by network id.
+            mesh_group_remove(ifname: &str) -> () = $crate::mesh::group_remove(ifname);
+
+            /// Open a link to a peer the daemon found but did not peer with.
+            mesh_peer_add(peer: &str, duration: Option<u32>) -> () =
+                $crate::mesh::peer_add(peer, duration);
+
+            /// Close a link to a peer.
+            mesh_peer_remove(peer: &str) -> () = $crate::mesh::peer_remove(peer);
+
+            /// Send a frame to measure a link.
+            mesh_link_probe(peer: &str, payload: Option<&str>) -> () =
+                $crate::mesh::link_probe(peer, payload);
+
+            /// The cached SAE keys, for a caller keeping the cache itself.
+            mesh_pmksa_get(peer: $crate::mesh::Peer<'_>) -> &$lt str =
+                $crate::mesh::pmksa_get(peer);
+
+            /// Put a cached SAE key back, as
+            /// [`mesh_pmksa_get`](Self::mesh_pmksa_get) reported it.
+            mesh_pmksa_add(entry: &str) -> () = $crate::mesh::pmksa_add(entry);
+
             /// Start P2P device discovery.
             ///
             /// Without a duration it runs until stopped or until a connect
