@@ -116,6 +116,15 @@ macro_rules! for_each_command {
             /// traffic of the same stream.
             mscs(request: $crate::qos::MscsRequest<'_>) -> () = $crate::qos::mscs(request);
 
+            /// Stream Classification Service: describe streams for the
+            /// access point to classify.
+            ///
+            /// Several descriptors go in one datagram, and the daemon
+            /// refuses the whole command where two share an identifier or
+            /// where an earlier request is still outstanding.
+            scs(descriptors: &[$crate::qos::Descriptor<'_>]) -> () =
+                $crate::qos::scs(descriptors);
+
             /// Ask the access point for its DSCP policies, for one domain
             /// name or, with `None`, for all of them.
             dscp_query(domain_name: Option<&str>) -> () =

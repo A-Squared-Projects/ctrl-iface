@@ -116,8 +116,9 @@ pub use p2p::{
     FreqRange, PeerAddress, Presence, PresenceRequest, Service, ServiceKey, Setting,
 };
 pub use qos::{
-    Direction, DscpResponse, Mscs, MscsRequest, PolicyStatus, Traffic, Tsid, UserPriority,
-    WmmStatus,
+    Classifier, Descriptor, Direction, DscpResponse, Ip, IpVersion, Mscs, MscsRequest,
+    PolicyStatus, ProtocolFilter, QosCharacteristics, Stream, StreamDirection, TclasProcessing,
+    Traffic, Tsid, UserPriority, WmmStatus,
 };
 pub use reply::{
     Bss, BssMask, Cred, DriverFlags, Links, LogLevel, LogSettings, Network, P2pPeer, Pairs,

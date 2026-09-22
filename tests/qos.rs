@@ -8,11 +8,13 @@
 
 mod support;
 
+use core::num::{NonZeroU16, NonZeroU8};
 use ctrl_iface::qos::{
-    self, Direction, DscpResponse, Mscs, MscsRequest, PolicyStatus, Traffic, Tsid, UserPriority,
-    MAX_NOMINAL_MSDU, SBA_UNITY,
+    self, Classifier, Descriptor, Direction, DscpResponse, Ip, Mscs, MscsRequest, PolicyStatus,
+    Protocol, ProtocolFilter, QosCharacteristics, Stream, StreamDirection, TclasProcessing,
+    Traffic, Tsid, UserPriority, MAX_NOMINAL_MSDU, SBA_UNITY,
 };
-use ctrl_iface::{Buf, Client};
+use ctrl_iface::{Buf, Client, Command};
 use std::time::Duration;
 use support::{replies, FakeSupplicant};
 
@@ -260,10 +262,180 @@ fn a_reset_response_can_still_say_more_follows() {
 
 #[test]
 fn the_free_functions_and_the_methods_build_the_same_text() {
-    use ctrl_iface::Command;
-
     assert_eq!(qos::delts(tsid(3)).to_command(), "WMM_AC_DELTS 3");
     assert_eq!(qos::status().to_command(), "WMM_AC_STATUS");
     assert_eq!(qos::mscs(MscsRequest::Remove).to_command(), "MSCS remove");
     assert_eq!(qos::dscp_query(None).to_command(), "DSCP_QUERY wildcard");
+}
+
+#[test]
+fn an_ip_classifier_names_the_same_field_differently_per_version() {
+    let v4 = Ip {
+        source: Some("192.0.2.1"),
+        destination_port: NonZeroU16::new(443),
+        protocol: Some(Protocol::Tcp),
+        // An IPv4 classifier has no flow label and its parser never looks
+        // for one, so setting it changes nothing
+        flow_label: Some("00abcd"),
+        ..Ip::v4()
+    };
+    assert_eq!(
+        Classifier::Ip(v4).to_string(),
+        "classifier_type=4 ip_version=ipv4 src_ip=192.0.2.1 dst_port=443 protocol=tcp"
+    );
+
+    let v6 = Ip {
+        destination: Some("2001:db8::1"),
+        protocol: Some(Protocol::Udp),
+        flow_label: Some("00abcd"),
+        ..Ip::v6()
+    };
+    // protocol= becomes next_header=: one field, two names
+    assert_eq!(
+        Classifier::Ip(v6).to_string(),
+        "classifier_type=4 ip_version=ipv6 dst_ip=2001:db8::1 next_header=udp \
+         flow_label=00abcd"
+    );
+}
+
+#[test]
+fn a_port_or_dscp_of_zero_cannot_be_asked_for() {
+    // The daemon takes these only when atoi gives more than zero, so a
+    // dscp=0 is read, found to be zero and dropped - NonZero says so rather
+    // than letting a caller send something with no effect
+    assert_eq!(NonZeroU8::new(0), None);
+    let ip = Ip {
+        source_port: NonZeroU16::new(0),
+        dscp: NonZeroU8::new(0),
+        ..Ip::v4()
+    };
+    assert_eq!(
+        Classifier::Ip(ip).to_string(),
+        "classifier_type=4 ip_version=ipv4"
+    );
+}
+
+#[test]
+fn a_protocol_filter_carries_a_mask_the_length_of_its_value() {
+    let filter = ProtocolFilter {
+        instance: 1,
+        protocol: Protocol::Udp,
+        value: "0a0b0c",
+        mask: "ffffff",
+    };
+    assert_eq!(
+        Classifier::Protocol(filter).to_string(),
+        "classifier_type=10 prot_instance=1 prot_number=udp filter_value=0a0b0c \
+         filter_mask=ffffff"
+    );
+}
+
+#[test]
+fn tclas_processing_is_written_only_where_the_daemon_reads_it() {
+    let one = [Classifier::Ip(Ip::v4())];
+    let two = [Classifier::Ip(Ip::v4()), Classifier::Ip(Ip::v6())];
+
+    // Never read with a single element, and required with more than one -
+    // so it is emitted on exactly that boundary
+    let single = Stream::classified(up(4), &one);
+    assert!(!single.to_string().contains("tclas_processing"));
+
+    let several = Stream::classified(up(4), &two).tclas_processing(TclasProcessing::Any);
+    assert!(several.to_string().ends_with("tclas_processing=1"));
+
+    let default = Stream::classified(up(4), &two);
+    assert!(default.to_string().ends_with("tclas_processing=0"));
+}
+
+#[test]
+fn the_required_qos_fields_are_written_in_the_order_they_are_searched_for() {
+    // Each is searched for from where the last was found, so this order is
+    // the only one that parses
+    let qos = QosCharacteristics::new(StreamDirection::Down, 1000, 5000, 2000, 10000);
+    assert_eq!(
+        qos.to_string(),
+        "qos_characteristics down min_si=1000 max_si=5000 min_data_rate=2000 \
+         delay_bound=10000"
+    );
+
+    // The optional ones are all searched from the last required field, so
+    // they may follow in any order
+    let full = qos
+        .max_msdu(1500)
+        .mean_data_rate(3000)
+        .burst_size(4000)
+        .medium_time(200);
+    assert_eq!(
+        full.to_string(),
+        "qos_characteristics down min_si=1000 max_si=5000 min_data_rate=2000 \
+         delay_bound=10000 max_msdu=1500 mean_data_rate=3000 burst_size=4000 \
+         medium_time=200"
+    );
+}
+
+#[test]
+fn several_descriptors_go_in_one_datagram_separated_by_one_space() {
+    let classifiers = [Classifier::Ip(Ip {
+        destination: Some("198.51.100.7"),
+        destination_port: NonZeroU16::new(5004),
+        protocol: Some(Protocol::Udp),
+        ..Ip::v4()
+    })];
+    let descriptors = [
+        Descriptor::Add {
+            scs_id: 1,
+            stream: Stream::classified(up(6), &classifiers),
+        },
+        Descriptor::Remove { scs_id: 2 },
+    ];
+
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![(
+            "SCS scs_id=1 add scs_up=6 classifier_type=4 ip_version=ipv4 \
+             dst_ip=198.51.100.7 dst_port=5004 protocol=udp scs_id=2 remove",
+            "OK\n",
+        )]),
+    )
+    .unwrap();
+    let (mut wpa, mut buf) = connect(&fake);
+
+    // The daemon truncates each descriptor at the character before the next
+    // scs_id=, so exactly one space separates them
+    wpa.scs(&descriptors, &mut buf).unwrap();
+}
+
+#[test]
+fn a_removed_descriptor_carries_nothing_after_the_word() {
+    assert_eq!(
+        Descriptor::Remove { scs_id: 9 }.to_string(),
+        "scs_id=9 remove"
+    );
+    // The duplicate check looks for "scs_id=<n> " with a trailing space,
+    // which is what stops scs_id=1 matching inside scs_id=12
+    let both = [
+        Descriptor::Remove { scs_id: 1 },
+        Descriptor::Remove { scs_id: 12 },
+    ];
+    assert_eq!(
+        qos::scs(&both).to_command(),
+        "SCS scs_id=1 remove scs_id=12 remove"
+    );
+}
+
+#[test]
+fn a_stream_can_be_built_from_either_half_and_then_given_the_other() {
+    let classifiers = [Classifier::Ip(Ip::v4())];
+    let qos = QosCharacteristics::new(StreamDirection::Direct, 0, 0, 100, 200);
+
+    // A descriptor with neither is refused, so there is no constructor for
+    // one - each starts from a half and may gain the other
+    let from_classifiers = Stream::classified(up(2), &classifiers).and_qos(qos);
+    let from_qos = Stream::described(up(2), qos).and_classifiers(&classifiers);
+    assert_eq!(from_classifiers.to_string(), from_qos.to_string());
+    assert_eq!(
+        from_qos.to_string(),
+        "scs_up=2 classifier_type=4 ip_version=ipv4 qos_characteristics direct \
+         min_si=0 max_si=0 min_data_rate=100 delay_bound=200"
+    );
 }

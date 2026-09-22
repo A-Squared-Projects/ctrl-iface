@@ -283,6 +283,37 @@ blocks per stream. It is kept as text with an `enabled()` for the single fact
 it states plainly; a parser for the rest would report a reworded line as an
 absent stream.
 
+`SCS` is the one command in the interface that batches several operations
+into a single datagram, and the only one with two levels of nesting: each
+descriptor carries a list of TCLAS classifiers and a block of QoS
+characteristics.
+
+```rust
+let classifiers = [Classifier::Ip(Ip {
+    destination: Some("198.51.100.7"),
+    destination_port: NonZeroU16::new(5004),
+    protocol: Some(Protocol::Udp),
+    ..Ip::v4()
+})];
+wpa.scs(
+    &[Descriptor::Add { scs_id: 1, stream: Stream::classified(up, &classifiers) }],
+    &mut buf,
+)?;
+```
+
+Nothing in it is tokenised — every field is an `os_strstr` scanning forward
+— so the order is the parser's, not the caller's. The four required QoS
+fields are each searched for from where the last was found, which makes
+`min_si max_si min_data_rate delay_bound` the only order that parses; the
+eight optional ones are all searched from the last of those, so they may
+follow in any order. `tclas_processing` is required with more than one
+classifier and never read with one, so it is written on exactly that
+boundary. A port or DSCP of zero is read, found to be zero and dropped, so
+those fields are `NonZeroU16`/`NonZeroU8` rather than types that would let
+you send something with no effect. A descriptor with neither classifiers nor
+characteristics is refused, which is why `Stream` starts from one half and
+gains the other.
+
 ## Async
 
 The `async` feature adds `AsyncClient`, a tokio driver over the same commands,
