@@ -241,7 +241,8 @@ macro_rules! async_commands {
 }
 
 impl AsyncClient {
-    for_each_command!(async_commands, 'b);
+    for_each_shared_command!(async_commands, 'b);
+    for_each_supplicant_command!(async_commands, 'b);
 }
 
 /// A walk over the daemon's BSS table - see [`AsyncClient::bss_walk`].

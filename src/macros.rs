@@ -1,49 +1,37 @@
-//! The command list, and the machinery that turns it into methods.
+//! The command lists, and the machinery that turns them into methods.
 //!
-//! Every command appears once, here. Each driver passes its own emitter to
-//! [`for_each_command`], so the blocking and tokio surfaces are generated from
-//! one list rather than kept in step by hand - the failure mode that a
-//! hundred-and-fifty-command protocol makes inevitable otherwise.
+//! Split three ways, because one protocol serves two daemons but not with
+//! one vocabulary. [`for_each_shared_command`] holds what both answer,
+//! [`for_each_supplicant_command`] what only wpa_supplicant does, and
+//! [`for_each_hostapd_command`] what only hostapd does. [`crate::Client`]
+//! expands the first two and [`crate::hostapd::Hostapd`] the first and
+//! third, so a method exists exactly where the daemon behind it does.
+//!
+//! Each driver passes its own emitter, so the blocking and tokio surfaces
+//! are generated from these lists rather than kept in step by hand - the
+//! failure mode that a two-hundred-command protocol makes inevitable
+//! otherwise.
 //!
 //! The lifetime is passed in rather than named in the expansion, so the
 //! output type a command names (`Status<'b>`) and the buffer it borrows are
 //! the same lifetime by construction.
 
-/// Apply `$emit` to every command, with `$lt` as the buffer's lifetime.
-macro_rules! for_each_command {
+/// The commands both daemons answer.
+macro_rules! for_each_shared_command {
     ($emit:ident, $lt:lifetime) => {
         $emit! { $lt =>
+
             /// Check the daemon is answering.
             ping() -> bool = Ping;
 
             /// The `STATUS` reply.
             status() -> Status<$lt> = GetStatus { verbose: false };
 
-            /// The `STATUS-VERBOSE` reply, which carries rather more.
-            status_verbose() -> Status<$lt> = GetStatus { verbose: true };
-
             /// The dot1x/dot11 MIB variables.
             mib() -> Vars<$lt> = GetMib;
 
-            /// The current association's signal.
-            ///
-            /// Not associated is not a variable: the command answers `FAIL`,
-            /// which parses to a block whose every accessor is `None`.
-            signal_poll() -> SignalPoll<$lt> = GetSignalPoll;
-
             /// The PMKSA cache.
             pmksa() -> Pmksa<$lt> = GetPmksa;
-
-            /// The latest scan results.
-            ///
-            /// Answered in one datagram, so a long list is cut short with no
-            /// sign the rest exist - walk the BSS table where completeness
-            /// matters.
-            scan_results() -> ScanResults<$lt> = GetScanResults;
-
-            /// Detailed results for one BSS.
-            bss(selector: &str, mask: Option<BssMask>) -> Bss<$lt> =
-                GetBss { selector, mask };
 
             /// Which interfaces this daemon is managing.
             ///
@@ -58,28 +46,6 @@ macro_rules! for_each_command {
             /// everything the daemon knows how to name.
             capability(option: &str, strict: bool) -> Words<$lt> =
                 GetCapability { option, strict };
-
-            /// The configured networks, in one reply.
-            ///
-            /// Cut short like any other single datagram - walk them where
-            /// completeness matters.
-            list_networks() -> Networks<$lt> = ListNetworks::default();
-
-            /// Create a new, empty, disabled network.
-            add_network() -> NetworkId = AddNetwork;
-
-            /// Read one network variable.
-            get_network(id: NetworkId, variable: &str) -> &$lt str =
-                GetNetwork { id, variable };
-
-            /// Set one network variable.
-            ///
-            /// The value is used verbatim, quoting included: a string
-            /// variable wants [`crate::ssid::quote`] around it, and a raw psk
-            /// must stay unquoted or the daemon reads it as an over-long
-            /// passphrase.
-            set_network(id: NetworkId, variable: &str, value: &str) -> () =
-                SetNetwork { id, variable, value };
 
             /// Set one global variable.
             set(variable: &str, value: &str) -> () = SetVariable { variable, value };
@@ -120,6 +86,207 @@ macro_rules! for_each_command {
             /// such station.
             station(address: &str) -> Option<Station<$lt>> =
                 GetStation(Which::Address(address));
+
+            /// Copy one variable from one configured network to another.
+            ///
+            /// The daemon copies the value it holds, so a secret moves
+            /// without this crate or its caller ever reading it.
+            dup_network(request: $crate::command::DupNetwork<'_>) -> () = request;
+
+            /// Ask the daemon to shut down.
+            terminate() -> () = Ok_(String::from("TERMINATE"));
+
+            /// Push-button enrolment.
+            ///
+            /// Refused `FAIL-PBC-OVERLAP` where more than one access point
+            /// has its button pressed - read it with
+            /// [`Refusal::of`](crate::wps::Refusal::of).
+            wps_pbc(target: $crate::wps::PushButtonTarget<'_>, multi_ap: Option<u8>) -> () =
+                $crate::wps::push_button(target, multi_ap);
+
+            /// PIN enrolment, answering the PIN.
+            ///
+            /// Without one the daemon generates it and answers with it;
+            /// with one it answers the same back.
+            wps_pin(
+                target: $crate::wps::Target<'_>,
+                credentials: Option<$crate::wps::PinCredentials<'_>>
+            ) -> &$lt str = $crate::wps::pin(target, credentials);
+
+            /// Generate a PIN without starting anything.
+            wps_generate_pin() -> &$lt str = $crate::wps::generate_pin();
+
+            /// Normalise and check a PIN.
+            wps_check_pin(pin: &str) -> $crate::wps::PinCheck<$lt> =
+                $crate::wps::check_pin(pin);
+
+            /// Stop enrolment in progress.
+            wps_cancel() -> () = $crate::wps::cancel();
+
+            /// This device's own access point PIN.
+            wps_ap_pin(action: $crate::wps::ApPin<'_>) -> &$lt str =
+                $crate::wps::ap_pin(action);
+
+            /// This device's configuration as a token to write to a tag.
+            wps_nfc_config_token(format: $crate::wps::Format) -> &$lt str =
+                $crate::wps::nfc_config_token(format);
+
+            /// This device's own password token.
+            wps_nfc_token(format: $crate::wps::Format) -> &$lt str =
+                $crate::wps::nfc_token(format);
+
+            /// Hand the daemon what was read off a tag.
+            wps_nfc_tag_read(payload: &str, frequency: Option<u32>) -> () =
+                $crate::wps::nfc_tag_read(payload, frequency);
+
+            /// Build a connection handover select.
+            nfc_get_handover_sel(
+                format: $crate::wps::Format,
+                kind: $crate::wps::Handover,
+                uuid: Option<&str>
+            ) -> &$lt str = $crate::wps::nfc_get_handover_sel(format, kind, uuid);
+
+            /// Report a handover that has already happened.
+            nfc_report_handover(
+                role: $crate::wps::Role,
+                kind: $crate::wps::Handover,
+                request: &str,
+                select: &str,
+                frequency: Option<u32>
+            ) -> () = $crate::wps::nfc_report_handover(role, kind, request, select, frequency);
+
+            /// Tell a station of this device's access point that it is
+            /// about to be disassociated.
+            disassoc_imminent(station: &str, seconds: u32) -> () =
+                $crate::wnm::disassoc_imminent(station, seconds);
+
+            /// Tell a station the whole ESS is going away, and where to
+            /// find out why.
+            ess_disassoc(station: &str, seconds: u16, url: &str) -> () =
+                $crate::wnm::ess_disassoc(station, seconds, url);
+
+            /// Tell a station to consider moving, and where to.
+            bss_tm_req(request: $crate::wnm::TransitionRequest<'_>) -> () =
+                $crate::wnm::bss_transition_request(request);
+
+            /// The keys PASN has established.
+            ///
+            /// The only command in the interface that answers with live
+            /// temporal keys, so what a caller does with the reply is worth
+            /// deciding deliberately.
+            ptksa_cache_list() -> Cache<$lt> = $crate::pasn::cache_list();
+
+            /// Read one global configuration variable.
+            get(variable: &str) -> &$lt str =
+                $crate::command::ReturnsText::new(format!("GET {variable}"));
+
+            /// Which interface this connection is talking to.
+            ///
+            /// Worth asking where the socket path came from somewhere other
+            /// than the caller - a discovery pass, a passed-in fd.
+            ifname() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("IFNAME"));
+
+            /// Reopen the debug log file, so it can be rotated under a
+            /// running daemon.
+            relog() -> () = Ok_(String::from("RELOG"));
+
+            /// Write a line into the daemon's log.
+            ///
+            /// Marks the log where a test or a deployment step began, which
+            /// is the only way to line a daemon's log up against an external
+            /// one.
+            note(text: &str) -> () = Ok_(format!("NOTE {text}"));
+
+            /// Empty the PMKSA cache, so the next association authenticates
+            /// in full.
+            pmksa_flush() -> () = Ok_(String::from("PMKSA_FLUSH"));
+
+            /// Put an entry back into the PMKSA cache, as
+            /// [`pmksa_get`](Self::pmksa_get) reported it.
+            pmksa_add(entry: &str) -> () = Ok_(format!("PMKSA_ADD {entry}"));
+
+            /// Discard the ERP keys, so FILS and ERP re-authentication start
+            /// over.
+            erp_flush() -> () = Ok_(String::from("ERP_FLUSH"));
+
+            /// Discard scan results, BSS table, PMKSA cache and pending
+            /// operations.
+            ///
+            /// Configured networks survive: this clears what the daemon has
+            /// learned, not what it was told.
+            flush() -> () = Ok_(String::from("FLUSH"));
+
+            /// What the driver told the daemon it can do.
+            driver_flags() -> DriverFlags<$lt> =
+                $crate::command::GetDriverFlags { extended: false };
+
+            /// The second word of driver capabilities, for the bits that
+            /// outgrew the first.
+            driver_flags2() -> DriverFlags<$lt> =
+                $crate::command::GetDriverFlags { extended: true };
+
+            /// The daemon's debug verbosity, and whether it timestamps.
+            log_level() -> LogSettings<$lt> = $crate::command::GetLogLevel;
+
+            /// Set the daemon's debug verbosity.
+            ///
+            /// Not [`Attached::level`](crate::Attached::level), which the
+            /// interface's documentation lists next to this one: that sets
+            /// how much one connection is told, and this sets how much the
+            /// daemon writes to its own log.
+            set_log_level(level: LogLevel, timestamps: Option<bool>) -> () =
+                $crate::command::SetLogLevel { level, timestamps };
+        }
+    };
+}
+
+/// The commands only wpa_supplicant answers.
+macro_rules! for_each_supplicant_command {
+    ($emit:ident, $lt:lifetime) => {
+        $emit! { $lt =>
+
+            /// The `STATUS-VERBOSE` reply, which carries rather more.
+            status_verbose() -> Status<$lt> = GetStatus { verbose: true };
+
+            /// The current association's signal.
+            ///
+            /// Not associated is not a variable: the command answers `FAIL`,
+            /// which parses to a block whose every accessor is `None`.
+            signal_poll() -> SignalPoll<$lt> = GetSignalPoll;
+
+            /// The latest scan results.
+            ///
+            /// Answered in one datagram, so a long list is cut short with no
+            /// sign the rest exist - walk the BSS table where completeness
+            /// matters.
+            scan_results() -> ScanResults<$lt> = GetScanResults;
+
+            /// Detailed results for one BSS.
+            bss(selector: &str, mask: Option<BssMask>) -> Bss<$lt> =
+                GetBss { selector, mask };
+
+            /// The configured networks, in one reply.
+            ///
+            /// Cut short like any other single datagram - walk them where
+            /// completeness matters.
+            list_networks() -> Networks<$lt> = ListNetworks::default();
+
+            /// Create a new, empty, disabled network.
+            add_network() -> NetworkId = AddNetwork;
+
+            /// Read one network variable.
+            get_network(id: NetworkId, variable: &str) -> &$lt str =
+                GetNetwork { id, variable };
+
+            /// Set one network variable.
+            ///
+            /// The value is used verbatim, quoting included: a string
+            /// variable wants [`crate::ssid::quote`] around it, and a raw psk
+            /// must stay unquoted or the daemon reads it as an over-long
+            /// passphrase.
+            set_network(id: NetworkId, variable: &str, value: &str) -> () =
+                SetNetwork { id, variable, value };
 
             /// One P2P peer, by device address.
             p2p_peer(address: &str) -> Option<P2pPeer<$lt>> =
@@ -171,12 +338,6 @@ macro_rules! for_each_command {
 
             /// Abort a scan already in progress.
             abort_scan() -> () = Ok_(String::from("ABORT_SCAN"));
-
-            /// Copy one variable from one configured network to another.
-            ///
-            /// The daemon copies the value it holds, so a secret moves
-            /// without this crate or its caller ever reading it.
-            dup_network(request: $crate::command::DupNetwork<'_>) -> () = request;
 
             /// Ask every access point in the scan results for its ANQP
             /// information.
@@ -289,81 +450,19 @@ macro_rules! for_each_command {
             /// Write the running configuration back to the file.
             save_config() -> () = Ok_(String::from("SAVE_CONFIG"));
 
-            /// Ask the daemon to shut down.
-            terminate() -> () = Ok_(String::from("TERMINATE"));
-
-            /// Push-button enrolment.
-            ///
-            /// Refused `FAIL-PBC-OVERLAP` where more than one access point
-            /// has its button pressed - read it with
-            /// [`Refusal::of`](crate::wps::Refusal::of).
-            wps_pbc(target: $crate::wps::PushButtonTarget<'_>, multi_ap: Option<u8>) -> () =
-                $crate::wps::push_button(target, multi_ap);
-
-            /// PIN enrolment, answering the PIN.
-            ///
-            /// Without one the daemon generates it and answers with it;
-            /// with one it answers the same back.
-            wps_pin(
-                target: $crate::wps::Target<'_>,
-                credentials: Option<$crate::wps::PinCredentials<'_>>
-            ) -> &$lt str = $crate::wps::pin(target, credentials);
-
-            /// Generate a PIN without starting anything.
-            wps_generate_pin() -> &$lt str = $crate::wps::generate_pin();
-
-            /// Normalise and check a PIN.
-            wps_check_pin(pin: &str) -> $crate::wps::PinCheck<$lt> =
-                $crate::wps::check_pin(pin);
-
-            /// Stop enrolment in progress.
-            wps_cancel() -> () = $crate::wps::cancel();
-
             /// Act as the Registrar towards an access point, learning its
             /// settings or writing new ones.
             wps_reg(bssid: &str, pin: &str, settings: Option<$crate::wps::ApSettings<'_>>) -> () =
                 $crate::wps::register(bssid, pin, settings);
 
-            /// This device's own access point PIN.
-            wps_ap_pin(action: $crate::wps::ApPin<'_>) -> &$lt str =
-                $crate::wps::ap_pin(action);
-
             /// Enrol using a PIN carried over NFC.
             wps_nfc(target: $crate::wps::Target<'_>) -> () = $crate::wps::nfc(target);
-
-            /// This device's configuration as a token to write to a tag.
-            wps_nfc_config_token(format: $crate::wps::Format) -> &$lt str =
-                $crate::wps::nfc_config_token(format);
-
-            /// This device's own password token.
-            wps_nfc_token(format: $crate::wps::Format) -> &$lt str =
-                $crate::wps::nfc_token(format);
-
-            /// Hand the daemon what was read off a tag.
-            wps_nfc_tag_read(payload: &str, frequency: Option<u32>) -> () =
-                $crate::wps::nfc_tag_read(payload, frequency);
 
             /// Build a connection handover request.
             nfc_get_handover_req(
                 format: $crate::wps::Format,
                 kind: $crate::wps::Handover
             ) -> &$lt str = $crate::wps::nfc_get_handover_req(format, kind);
-
-            /// Build a connection handover select.
-            nfc_get_handover_sel(
-                format: $crate::wps::Format,
-                kind: $crate::wps::Handover,
-                uuid: Option<&str>
-            ) -> &$lt str = $crate::wps::nfc_get_handover_sel(format, kind, uuid);
-
-            /// Report a handover that has already happened.
-            nfc_report_handover(
-                role: $crate::wps::Role,
-                kind: $crate::wps::Handover,
-                request: &str,
-                select: &str,
-                frequency: Option<u32>
-            ) -> () = $crate::wps::nfc_report_handover(role, kind, request, select, frequency);
 
             /// Become an External Registrar.
             wps_er_start(filter: Option<&str>) -> () = $crate::wps::er_start(filter);
@@ -410,20 +509,6 @@ macro_rules! for_each_command {
             /// Report interference from a radio in this same device.
             coloc_intf_report(elements: &str) -> () =
                 $crate::wnm::coloc_intf_report(elements);
-
-            /// Tell a station of this device's access point that it is
-            /// about to be disassociated.
-            disassoc_imminent(station: &str, seconds: u32) -> () =
-                $crate::wnm::disassoc_imminent(station, seconds);
-
-            /// Tell a station the whole ESS is going away, and where to
-            /// find out why.
-            ess_disassoc(station: &str, seconds: u16, url: &str) -> () =
-                $crate::wnm::ess_disassoc(station, seconds, url);
-
-            /// Tell a station to consider moving, and where to.
-            bss_tm_req(request: $crate::wnm::TransitionRequest<'_>) -> () =
-                $crate::wnm::bss_transition_request(request);
 
             /// IEEE 802.1X EAPOL state machine logoff.
             logoff() -> () = Ok_(String::from("LOGOFF"));
@@ -512,29 +597,11 @@ macro_rules! for_each_command {
             /// Tear down an established PASN association.
             pasn_deauthenticate(bssid: &str) -> () = $crate::pasn::deauthenticate(bssid);
 
-            /// The keys PASN has established.
-            ///
-            /// The only command in the interface that answers with live
-            /// temporal keys, so what a caller does with the reply is worth
-            /// deciding deliberately.
-            ptksa_cache_list() -> Cache<$lt> = $crate::pasn::cache_list();
-
-            /// Read one global configuration variable.
-            get(variable: &str) -> &$lt str =
-                $crate::command::ReturnsText::new(format!("GET {variable}"));
-
             /// Every global configuration variable the daemon can print.
             ///
             /// Only those with a getter: a write-only variable - a key, a
             /// password - is absent rather than blank.
             dump() -> Vars<$lt> = $crate::command::GetVars::new(String::from("DUMP"));
-
-            /// Which interface this connection is talking to.
-            ///
-            /// Worth asking where the socket path came from somewhere other
-            /// than the caller - a discovery pass, a passed-in fd.
-            ifname() -> &$lt str =
-                $crate::command::ReturnsText::new(String::from("IFNAME"));
 
             /// Which interfaces this daemon is managing, one per line.
             ///
@@ -543,17 +610,6 @@ macro_rules! for_each_command {
             /// and a given daemon may be old enough to know only one.
             interface_list() -> Words<$lt> =
                 $crate::command::GetWords::new(String::from("INTERFACE_LIST"));
-
-            /// Reopen the debug log file, so it can be rotated under a
-            /// running daemon.
-            relog() -> () = Ok_(String::from("RELOG"));
-
-            /// Write a line into the daemon's log.
-            ///
-            /// Marks the log where a test or a deployment step began, which
-            /// is the only way to line a daemon's log up against an external
-            /// one.
-            note(text: &str) -> () = Ok_(format!("NOTE {text}"));
 
             /// Roam to a BSSID within the current ESS.
             roam(bssid: &str) -> () = Ok_(format!("ROAM {bssid}"));
@@ -619,10 +675,6 @@ macro_rules! for_each_command {
             /// the table.
             bss_flush(age: u32) -> () = Ok_(format!("BSS_FLUSH {age}"));
 
-            /// Empty the PMKSA cache, so the next association authenticates
-            /// in full.
-            pmksa_flush() -> () = Ok_(String::from("PMKSA_FLUSH"));
-
             /// The PMKSA entries held for one network, for a caller keeping
             /// the cache itself.
             ///
@@ -632,21 +684,6 @@ macro_rules! for_each_command {
             /// moves a PMK without this crate reading it.
             pmksa_get(id: NetworkId) -> &$lt str =
                 $crate::command::ReturnsText::new(format!("PMKSA_GET {id}"));
-
-            /// Put an entry back into the PMKSA cache, as
-            /// [`pmksa_get`](Self::pmksa_get) reported it.
-            pmksa_add(entry: &str) -> () = Ok_(format!("PMKSA_ADD {entry}"));
-
-            /// Discard the ERP keys, so FILS and ERP re-authentication start
-            /// over.
-            erp_flush() -> () = Ok_(String::from("ERP_FLUSH"));
-
-            /// Discard scan results, BSS table, PMKSA cache and pending
-            /// operations.
-            ///
-            /// Configured networks survive: this clears what the daemon has
-            /// learned, not what it was told.
-            flush() -> () = Ok_(String::from("FLUSH"));
 
             /// Tell the daemon the host is suspending.
             suspend() -> () = Ok_(String::from("SUSPEND"));
@@ -662,15 +699,6 @@ macro_rules! for_each_command {
             pref_freq_list(role: $crate::command::Role) -> Frequencies<$lt> =
                 $crate::command::GetPrefFreqList(role);
 
-            /// What the driver told the daemon it can do.
-            driver_flags() -> DriverFlags<$lt> =
-                $crate::command::GetDriverFlags { extended: false };
-
-            /// The second word of driver capabilities, for the bits that
-            /// outgrew the first.
-            driver_flags2() -> DriverFlags<$lt> =
-                $crate::command::GetDriverFlags { extended: true };
-
             /// The links of a multi-link association.
             ///
             /// Empty where the association is over a single link, which the
@@ -679,18 +707,6 @@ macro_rules! for_each_command {
 
             /// Per-link signal readings for a multi-link association.
             mlo_signal_poll() -> Links<$lt> = $crate::command::GetLinks { signal: true };
-
-            /// The daemon's debug verbosity, and whether it timestamps.
-            log_level() -> LogSettings<$lt> = $crate::command::GetLogLevel;
-
-            /// Set the daemon's debug verbosity.
-            ///
-            /// Not [`Attached::level`](crate::Attached::level), which the
-            /// interface's documentation lists next to this one: that sets
-            /// how much one connection is told, and this sets how much the
-            /// daemon writes to its own log.
-            set_log_level(level: LogLevel, timestamps: Option<bool>) -> () =
-                $crate::command::SetLogLevel { level, timestamps };
 
             /// Set the interface's scanning mode.
             ap_scan(mode: u8) -> () = Ok_(format!("AP_SCAN {mode}"));

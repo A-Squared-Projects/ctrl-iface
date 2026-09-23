@@ -327,7 +327,8 @@ macro_rules! sync_commands {
 }
 
 impl Client {
-    for_each_command!(sync_commands, 'b);
+    for_each_shared_command!(sync_commands, 'b);
+    for_each_supplicant_command!(sync_commands, 'b);
 }
 
 /// A walk over the daemon's BSS table - see [`Client::bss_walk`].
