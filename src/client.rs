@@ -1,7 +1,7 @@
 //! The blocking driver: a connection, and the commands run over it.
 
 use crate::command::{
-    AddNetwork, AddressCursor, BssCursor, Command, Frequencies, GetBss, GetCapability,
+    AddNetwork, AddressCursor, BssCursor, Command, FreqRange, Frequencies, GetBss, GetCapability,
     GetInterfaces, GetMib, GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll,
     GetStation, GetStatus, ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw, Reply,
     ScanResults, SetNetwork, SetVariable, Which, Words,

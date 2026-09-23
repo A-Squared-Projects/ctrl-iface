@@ -11,6 +11,7 @@ use crate::reply::{
     addressed, Bss, BssMask, Cred, DriverFlags, Links, LogLevel, LogSettings, Network, P2pPeer,
     PmksaEntry, ScanResult, SignalPoll, Station, Status, Vars,
 };
+use core::fmt;
 use core::marker::PhantomData;
 use core::str::FromStr;
 use std::borrow::Cow;
@@ -1020,6 +1021,43 @@ impl<'a> Frequencies<'a> {
     /// The reply text, exactly as it arrived.
     pub fn as_str(&self) -> &'a str {
         self.0
+    }
+}
+
+/// A frequency, or a range of them, in MHz.
+///
+/// `2412-2432` or a single `2462`. A comma-separated list of these is the
+/// form both `P2P_SET disallow_freq` and `INTERWORKING_SELECT freq=` take,
+/// which is why it lives here rather than with either of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreqRange {
+    /// The lowest frequency in the range.
+    pub min: u32,
+    /// The highest. Equal to `min` for a single frequency.
+    pub max: u32,
+}
+
+impl FreqRange {
+    /// One frequency.
+    pub fn at(frequency: u32) -> Self {
+        FreqRange {
+            min: frequency,
+            max: frequency,
+        }
+    }
+
+    /// A range, inclusive at both ends.
+    pub fn between(min: u32, max: u32) -> Self {
+        FreqRange { min, max }
+    }
+}
+
+impl fmt::Display for FreqRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.min == self.max {
+            true => write!(f, "{}", self.min),
+            false => write!(f, "{}-{}", self.min, self.max),
+        }
     }
 }
 

@@ -81,6 +81,7 @@ pub mod dpp;
 pub mod error;
 pub mod event;
 pub mod id;
+pub mod interworking;
 pub mod mesh;
 pub mod nan;
 pub mod p2p;
@@ -101,6 +102,7 @@ pub use command::{
     Scans, SignalMonitor,
 };
 pub use dpp::{Credential, DppConf, DppTx, DppTxStatus, OperatingChannel, Psk};
+pub use interworking::{Element, HomeRealm, Range};
 pub use params::Params;
 
 #[cfg(feature = "async")]

@@ -146,6 +146,69 @@ macro_rules! for_each_command {
             /// without this crate or its caller ever reading it.
             dup_network(request: $crate::command::DupNetwork<'_>) -> () = request;
 
+            /// Ask every access point in the scan results for its ANQP
+            /// information.
+            ///
+            /// Answers as soon as the fetching starts; the results arrive
+            /// as `ANQP-QUERY-DONE` and `RX-ANQP` events.
+            fetch_anqp() -> () = $crate::interworking::fetch_anqp();
+
+            /// Stop fetching part-way through.
+            stop_fetch_anqp() -> () = $crate::interworking::stop_fetch_anqp();
+
+            /// Look for an access point a configured credential matches.
+            ///
+            /// With `auto` the daemon connects to the best match; without
+            /// it the matches arrive as `INTERWORKING-AP` events and the
+            /// choice is the caller's.
+            interworking_select(auto: bool, frequencies: &[FreqRange]) -> () =
+                $crate::interworking::select(auto, frequencies);
+
+            /// Associate to a match, building the network from the
+            /// credential that matched it.
+            interworking_connect(bssid: &str) -> () =
+                $crate::interworking::connect(bssid);
+
+            /// Build that network without associating, answering its id.
+            interworking_add_network(bssid: &str) -> NetworkId =
+                $crate::interworking::add_network(bssid);
+
+            /// Ask one access point for particular ANQP elements.
+            anqp_get(
+                address: &str,
+                frequency: Option<u32>,
+                elements: &[$crate::interworking::Element]
+            ) -> () = $crate::interworking::anqp_get(address, frequency, elements);
+
+            /// Send a GAS query of the caller's own devising.
+            gas_request(
+                address: &str,
+                advertisement_protocol: &str,
+                query: Option<&str>
+            ) -> () = $crate::interworking::gas_request(
+                address, advertisement_protocol, query);
+
+            /// Read a GAS response the daemon is holding.
+            ///
+            /// Reading to the end frees it: the daemon drops the response
+            /// once its last octet has been fetched.
+            gas_response_get(
+                address: &str,
+                dialog_token: u8,
+                range: Option<$crate::interworking::Range>
+            ) -> &$lt str = $crate::interworking::gas_response_get(
+                address, dialog_token, range);
+
+            /// Ask for Hotspot 2.0 elements alone.
+            hs20_anqp_get(address: &str, subtypes: &[u8]) -> () =
+                $crate::interworking::hs20_anqp_get(address, subtypes);
+
+            /// Ask whether an access point can reach a realm.
+            hs20_get_nai_home_realm_list(
+                address: &str,
+                realm: Option<$crate::interworking::HomeRealm<'_>>
+            ) -> () = $crate::interworking::nai_home_realm_list(address, realm);
+
             /// The configured credentials.
             ///
             /// Interworking and Hotspot 2.0: matched against what an AP

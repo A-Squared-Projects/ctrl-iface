@@ -460,41 +460,7 @@ pub fn reject(peer: &str) -> Ok_ {
     Ok_::new(format!("P2P_REJECT {peer}"))
 }
 
-/// A frequency, or a range of them, in MHz.
-///
-/// `2412-2432` or a single `2462`; a list of these is what
-/// [`Setting::DisallowFreq`] takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FreqRange {
-    /// The lowest frequency in the range.
-    pub min: u32,
-    /// The highest. Equal to `min` for a single frequency.
-    pub max: u32,
-}
-
-impl FreqRange {
-    /// One frequency.
-    pub fn at(frequency: u32) -> Self {
-        FreqRange {
-            min: frequency,
-            max: frequency,
-        }
-    }
-
-    /// A range, inclusive at both ends.
-    pub fn between(min: u32, max: u32) -> Self {
-        FreqRange { min, max }
-    }
-}
-
-impl fmt::Display for FreqRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.min == self.max {
-            true => write!(f, "{}", self.min),
-            false => write!(f, "{}-{}", self.min, self.max),
-        }
-    }
-}
+pub use crate::command::FreqRange;
 
 /// Which of a station and a P2P connection wins a single-channel radio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

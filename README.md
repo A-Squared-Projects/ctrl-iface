@@ -274,6 +274,42 @@ contain spaces, so the per-line records are read as `Pairs`. A daemon with NAN
 not started answers `FAIL`, which is a state rather than an error — `started()`
 reads it back as false.
 
+## Interworking and Hotspot 2.0
+
+Picking a network by what it offers rather than by its name. A station
+normally chooses from a list of SSIDs; Interworking asks each access point,
+*before* associating, what realms it can authenticate against and what
+networks it reaches — so a credential matches an access point never seen
+before. The asking is ANQP over GAS, which is most of these commands.
+
+```rust
+use ctrl_iface::interworking as iw;
+
+// Answers as soon as it starts; matches arrive as INTERWORKING-AP events
+wpa.interworking_select(true, &[], &mut buf)?;
+wpa.anqp_get(bssid, None, &[Element::Id(263), Element::Hs20(3)], &mut buf)?;
+```
+
+`CONFIG_INTERWORKING` builds eight of the ten; `HS20_ANQP_GET` and
+`HS20_GET_NAI_HOME_REALM_LIST` need `CONFIG_HS20`, so that pair is the one a
+daemon can answer half of.
+
+Nearly everything here answers as soon as the query is *sent* — the results
+come back as `ANQP-QUERY-DONE`, `RX-ANQP`, `GAS-RESPONSE-INFO` and
+`INTERWORKING-AP` events, so a caller that wants them needs an attached
+connection. `INTERWORKING_ADD_NETWORK` is the exception: it does the same
+work as `INTERWORKING_CONNECT` and stops one step short, answering the
+network id, which is how you inspect what Interworking would have joined
+before it joins it.
+
+Two details worth knowing. An ANQP query is comma-separated with **no
+spaces** — a space ends the list and what follows is not read — and mixes
+three vocabularies, plain Info IDs alongside `hs20:` and `mbo:` prefixed
+subtypes, which `Element` carries. And **reading a GAS response to its end
+frees it**: the daemon drops the response once the last octet has been
+fetched, so a caller reading in pieces gets one pass and a reply lost to a
+short buffer is a response gone.
+
 ## Mesh
 
 802.11s. Every node forwards for the others and peering is largely
