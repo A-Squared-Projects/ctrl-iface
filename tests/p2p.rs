@@ -6,11 +6,11 @@ mod support;
 use core::num::NonZeroU16;
 use ctrl_iface::p2p::{
     self, escape_service_info, Apsd, Asp, AspProvision, AutoAccept, ConcurrencyPreference, Connect,
-    ConnectionCapability, ExtListen, Find, FindType, FreqRange, GoIntent, GroupAdd, Invite,
-    ListenTiming, Method, PeerAddress, PinRole, Presence, PresenceRequest, Role, ServDiscReq,
-    ServDiscResp, Service, ServiceKey, Setting,
+    ConnectionCapability, ExtListen, Find, FindType, GoIntent, GroupAdd, Invite, ListenTiming,
+    Method, PeerAddress, PinRole, Presence, PresenceRequest, Role, ServDiscReq, ServDiscResp,
+    Service, ServiceKey, Setting,
 };
-use ctrl_iface::{Buf, Client, DeviceIdentityId, NetworkId};
+use ctrl_iface::{Buf, Client, DeviceIdentityId, FreqRange, NetworkId};
 use std::time::Duration;
 use support::{replies, FakeSupplicant};
 

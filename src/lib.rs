@@ -91,6 +91,7 @@ pub mod qos;
 pub mod reply;
 pub mod security;
 pub mod ssid;
+pub mod tdls;
 pub mod transport;
 pub mod wps;
 
@@ -98,8 +99,8 @@ pub use client::{
     AttachError, Attached, BssWalk, Builder, Client, NetworkWalk, P2pPeerWalk, StationWalk,
 };
 pub use command::{
-    AddInterface, Command, Frequencies, InterfaceKind, MacRandScan, Reply, Role, ScanResults,
-    Scans, SignalMonitor,
+    AddInterface, Command, FreqRange, Frequencies, InterfaceKind, MacRandScan, Reply, Role,
+    ScanResults, Scans, SignalMonitor,
 };
 pub use dpp::{Credential, DppConf, DppTx, DppTxStatus, OperatingChannel, Psk};
 pub use interworking::{Element, HomeRealm, Range};
@@ -118,7 +119,7 @@ pub use id::{
 };
 pub use p2p::{
     Apsd, Asp, AspProvision, AutoAccept, ConcurrencyPreference, ConnectionCapability, Dira,
-    FreqRange, PeerAddress, Presence, PresenceRequest, Service, ServiceKey, Setting,
+    PeerAddress, Presence, PresenceRequest, Service, ServiceKey, Setting,
 };
 pub use pasn::{Akm, Cache, CacheEntry, Cipher};
 pub use qos::{
@@ -135,5 +136,6 @@ pub use ssid::{
     is_passphrase, is_raw_psk, printf_decode, psk_value, quote, Ssid, PASSPHRASE_MAX_LEN,
     PASSPHRASE_MIN_LEN,
 };
+pub use tdls::{ChannelSwitch, LinkStatus};
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};
 pub use wps::{ApPin, ApSettings, PinCheck, PushButtonTarget, Refusal};

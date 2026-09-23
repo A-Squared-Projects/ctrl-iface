@@ -310,6 +310,36 @@ frees it**: the daemon drops the response once the last octet has been
 fetched, so a caller reading in pieces gets one pass and a reply lost to a
 short buffer is a response gone.
 
+## TDLS
+
+A direct link to another station on the same access point. Both stay
+associated throughout — TDLS only moves their traffic off the access point —
+so there is no group, no role and nothing to join, which is why all six
+commands are a peer address and little else.
+
+```rust
+wpa.tdls_setup(peer, &mut buf)?;
+assert_eq!(wpa.tdls_link_status(peer, &mut buf)?.status(), LinkStatus::Connected);
+```
+
+All six need `CONFIG_TDLS`; the two channel-switch commands need more,
+and are refused unless TDLS is in external-setup mode — wpa_supplicant
+driving the exchange rather than the driver.
+
+`TDLS_LINK_STATUS` is prose behind a fixed prefix, so unlike `WMM_AC_STATUS`
+there is something to read reliably: the wording after `TDLS link status: `
+is a closed set, and anything else is kept whole rather than guessed at. Two
+of its four answers are worth reading carefully — `peer does not exist` is
+also what an address never heard of gives, so it is not evidence a link went
+away, and `disabled` is answered for *any* address, so checking one peer
+tells you about all of them.
+
+`TDLS_TEARDOWN *` spells its wildcard as an asterisk, where the rest of the
+interface uses `all` or `any`. In `TDLS_CHAN_SWITCH`, `ht` and `vht` are
+found by searching for a leading space, so they are present-or-absent rather
+than booleans — and setting `vht` does not imply `ht`, since `" ht"` is not
+found inside `" vht"`.
+
 ## Mesh
 
 802.11s. Every node forwards for the others and peering is largely

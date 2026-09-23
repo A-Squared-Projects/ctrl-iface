@@ -405,6 +405,36 @@ macro_rules! for_each_command {
             set_network_bssid(id: NetworkId, bssid: &str) -> () =
                 Ok_(format!("BSSID {id} {bssid}"));
 
+            /// Ask whether a station on this access point can do TDLS.
+            ///
+            /// Answers as soon as the request goes out; capability arrives
+            /// as a `TDLS-DISCOVERY-RESPONSE` event, or not at all.
+            tdls_discover(peer: &str) -> () = $crate::tdls::discover(peer);
+
+            /// Set up a direct link to a station, tearing down any link
+            /// already there.
+            tdls_setup(peer: &str) -> () = $crate::tdls::setup(peer);
+
+            /// Take one direct link down.
+            tdls_teardown(peer: &str) -> () = $crate::tdls::teardown(peer);
+
+            /// Take every direct link down.
+            tdls_teardown_all() -> () = $crate::tdls::teardown_all();
+
+            /// What the daemon makes of a direct link.
+            tdls_link_status(peer: &str) -> $crate::tdls::Status<$lt> =
+                $crate::tdls::link_status(peer);
+
+            /// Move a direct link onto its own channel.
+            ///
+            /// Refused unless TDLS is running in external-setup mode.
+            tdls_chan_switch(request: $crate::tdls::ChannelSwitch<'_>) -> () =
+                $crate::tdls::channel_switch(request);
+
+            /// Put the link back on the access point's channel.
+            tdls_cancel_chan_switch(peer: &str) -> () =
+                $crate::tdls::cancel_channel_switch(peer);
+
             /// Start RSN pre-authentication with a BSSID.
             preauth(bssid: &str) -> () = Ok_(format!("PREAUTH {bssid}"));
 

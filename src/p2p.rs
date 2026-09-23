@@ -5,7 +5,7 @@
 //! 0..15 and an extended-listen timing of zero are both refusals the daemon
 //! would only make at run time.
 
-use crate::command::{classify, read_text, Command, Ok_, ReturnsId, ReturnsText};
+use crate::command::{classify, read_text, Command, FreqRange, Ok_, ReturnsId, ReturnsText};
 use crate::error::Result;
 use crate::id::{DeviceIdentityId, NetworkId};
 use core::fmt;
@@ -459,8 +459,6 @@ pub fn serv_disc_external(external: bool) -> Ok_ {
 pub fn reject(peer: &str) -> Ok_ {
     Ok_::new(format!("P2P_REJECT {peer}"))
 }
-
-pub use crate::command::FreqRange;
 
 /// Which of a station and a P2P connection wins a single-channel radio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
