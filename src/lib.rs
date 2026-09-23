@@ -73,6 +73,7 @@
 #[macro_use]
 mod macros;
 
+pub mod ap;
 #[cfg(feature = "async")]
 pub mod asynchronous;
 pub mod client;
@@ -96,6 +97,7 @@ pub mod transport;
 pub mod wnm;
 pub mod wps;
 
+pub use ap::{Acl, AclAction, AclEntry, AclList, Eviction, ALL_STATIONS};
 pub use client::{
     AttachError, Attached, BssWalk, Builder, Client, NetworkWalk, P2pPeerWalk, StationWalk,
 };
@@ -137,7 +139,7 @@ pub use ssid::{
     is_passphrase, is_raw_psk, printf_decode, psk_value, quote, Ssid, PASSPHRASE_MAX_LEN,
     PASSPHRASE_MIN_LEN,
 };
-pub use tdls::{ChannelSwitch, LinkStatus};
+pub use tdls::LinkStatus;
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};
 pub use wnm::{Candidates, Mbo, Neighbor, Sleep, TransitionRequest};
 pub use wps::{ApPin, ApSettings, PinCheck, PushButtonTarget, Refusal};

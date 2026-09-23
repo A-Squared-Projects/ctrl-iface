@@ -310,6 +310,37 @@ frees it**: the daemon drops the response once the last octet has been
 fetched, so a caller reading in pieces gets one pass and a reply lost to a
 short buffer is a response gone.
 
+## Acting as an access point
+
+`CONFIG_AP` builds wpa_supplicant's ability to *be* an access point — a
+`mode=2` network, a P2P group owner, a softAP — and every one of these seven
+is refused unless one is actually running. Most hand straight over to
+hostapd's own handlers, which is what "one protocol, two daemons" looks like
+from inside: the same verbs reach a hostapd control socket, alongside a much
+larger set this crate does not cover.
+
+```rust
+wpa.acl(Acl::Deny, AclAction::add(station), &mut buf)?;
+wpa.deauthenticate(Eviction::new(station).reason(3), &mut buf)?;
+```
+
+`DEAUTHENTICATE` and `DISASSOCIATE` take the same options in the same order —
+upstream parses them with the same code, and only the frame differs — so one
+`Eviction` builds both. A broadcast address evicts everyone: the daemon checks
+the first octet's group bit and frees every station.
+
+The ACL subcommands are upper case, alone among the interface's argument
+vocabularies, and `VLAN_ID=` is found *without* a leading space where every
+other field in these commands has one. Three of the six list changes also
+evict whoever is now disallowed, unasked — removing from the allowlist,
+clearing it, and adding to the blocklist — while the other three only widen
+who may connect, so there is nobody to evict.
+
+In `CHAN_SWITCH`, `ht`, `vht`, `he` and `eht` are bare tokens found by
+searching for a leading space. Only `eht` carries another: the daemon sets HE
+from `" he"` **or** `eht_enabled`. `" ht"` is not found inside `" vht"` or
+`" eht"`, so neither of those implies it.
+
 ## WNM
 
 Two halves under two build options, facing opposite ways. `CONFIG_WNM` is

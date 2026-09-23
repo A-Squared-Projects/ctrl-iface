@@ -84,6 +84,38 @@ macro_rules! for_each_command {
             /// Set one global variable.
             set(variable: &str, value: &str) -> () = SetVariable { variable, value };
 
+            /// Throw a station off this device's access point, back to
+            /// unauthenticated.
+            ///
+            /// Refused unless this device is running one.
+            deauthenticate(eviction: $crate::ap::Eviction<'_>) -> () =
+                $crate::ap::deauthenticate(eviction);
+
+            /// Drop the association but leave the station authenticated.
+            disassociate(eviction: $crate::ap::Eviction<'_>) -> () =
+                $crate::ap::disassociate(eviction);
+
+            /// Change one of the access point's access control lists.
+            acl(list: $crate::ap::Acl, action: $crate::ap::AclAction<'_>) -> () =
+                $crate::ap::acl(list, action);
+
+            /// Read one of them back.
+            acl_show(list: $crate::ap::Acl) -> $crate::ap::AclList<$lt> =
+                $crate::ap::acl_show(list);
+
+            /// Move the whole BSS to another channel, announcing it in
+            /// beacons first so the stations follow.
+            chan_switch(request: $crate::ap::ChannelSwitch) -> () =
+                $crate::ap::channel_switch(request);
+
+            /// Stop beaconing and drop the stations, leaving the interface
+            /// up.
+            stop_ap() -> () = $crate::ap::stop();
+
+            /// Rebuild the beacon and association response after the
+            /// elements they carry have changed.
+            update_beacon() -> () = $crate::ap::update_beacon();
+
             /// One associated station, by address, or `None` if there is no
             /// such station.
             station(address: &str) -> Option<Station<$lt>> =
