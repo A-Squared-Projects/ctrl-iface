@@ -22,6 +22,7 @@ use ctrl_iface::{
     Attached, Buf, Client, Error, EventKind, NetworkId, Security, Ssid, SsidTempDisabled,
 };
 use show::{pad, show};
+use std::cmp::Reverse;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -362,7 +363,7 @@ fn report(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
         .collect();
 
     // Strongest first, which is the order a person wants to read
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    rows.sort_by_key(|row| Reverse(row.0));
 
     println!(
         "{} {:>5} {:>7}  {:<18} security",
