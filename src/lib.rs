@@ -90,12 +90,14 @@ pub mod nan;
 pub mod p2p;
 pub mod params;
 pub mod pasn;
+pub mod pr;
 pub mod qos;
 pub mod reply;
 pub mod security;
 pub mod ssid;
 pub mod tdls;
 pub mod transport;
+pub mod vendor;
 pub mod wnm;
 pub mod wps;
 

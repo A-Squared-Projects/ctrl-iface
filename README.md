@@ -44,9 +44,10 @@ wpa_supplicant running its own access point proxies a few verbs
 (`DEAUTHENTICATE`, the ACL pair, `CHAN_SWITCH`) to the hostapd code inside
 it, which is why those appear on both clients.
 
-Every hostapd verb the dispatcher matches is covered, bar those needing
-`CONFIG_TESTING_OPTIONS` — 25 of them, which export live key material or
-inject raw frames.
+Every verb either dispatcher matches is covered, bar two classes: the 64
+needing `CONFIG_TESTING_OPTIONS`, which export live key material or inject
+raw frames, and `BLACKLIST`, a deprecated alias upstream keeps for
+`BSSID_IGNORE`.
 
 ## Replies borrow the caller's buffer
 

@@ -600,6 +600,92 @@ macro_rules! for_each_supplicant_command {
             tdls_cancel_chan_switch(peer: &str) -> () =
                 $crate::tdls::cancel_channel_switch(peer);
 
+            /// Add vendor elements to a frame this device sends.
+            vendor_elem_add(frame: u8, elements: &str) -> () =
+                $crate::vendor::add(frame, elements);
+
+            /// What a frame carries now, as a hexdump.
+            vendor_elem_get(frame: u8) -> &$lt str = $crate::vendor::get(frame);
+
+            /// Take particular elements out of a frame.
+            vendor_elem_remove(frame: u8, elements: &str) -> () =
+                $crate::vendor::remove(frame, elements);
+
+            /// Take them all out.
+            vendor_elem_remove_all(frame: u8) -> () =
+                $crate::vendor::remove_all(frame);
+
+            /// Start proximity ranging with a peer.
+            pr_pasn_start(params: &$crate::Params) -> () = $crate::pr::pasn_start(params);
+
+            /// Set the device identity key context for ranging.
+            pr_set_dik_context(params: &$crate::Params) -> () =
+                $crate::pr::set_dik_context(params);
+
+            /// Forget every stored ranging identity key.
+            pr_clear_dik_context() -> () = $crate::pr::clear_dik_context();
+
+            /// Give up on a ranging exchange in progress.
+            pr_ranging_abort() -> () = $crate::pr::ranging_abort();
+
+            /// Queue a FILS higher-layer setup packet, to be sent inside
+            /// the association exchange.
+            ///
+            /// The saving FILS exists for: DHCP inside association rather
+            /// than after it. The packet starts at its ethertype.
+            fils_hlp_req_add(destination: &str, packet: &str) -> () =
+                Ok_(format!("FILS_HLP_REQ_ADD {destination} {packet}"));
+
+            /// Drop the queued ones.
+            fils_hlp_req_flush() -> () = Ok_(String::from("FILS_HLP_REQ_FLUSH"));
+
+            /// Move to another access point over the distribution system,
+            /// without going off-channel.
+            ///
+            /// `force` skips the check that the target is in the BSS table.
+            ft_ds(target: &str, force: bool) -> () = Ok_(match force {
+                true => format!("FT_DS {target} force"),
+                false => format!("FT_DS {target}"),
+            });
+
+            /// Start RSN authentication with an IBSS peer.
+            ibss_rsn(peer: &str) -> () = Ok_(format!("IBSS_RSN {peer}"));
+
+            /// Ask the access point for a neighbour report.
+            ///
+            /// `ssid=` narrows it to one network, and the bare `lci` and
+            /// `civic` tokens ask for location alongside.
+            neighbor_rep_request(params: &str) -> () =
+                Ok_(format!("NEIGHBOR_REP_REQUEST {params}"));
+
+            /// The radio work queue, for coordinating off-channel time with
+            /// another program driving the same radio.
+            radio_work_show() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("RADIO_WORK show"));
+
+            /// Claim the radio, answering the work's id.
+            radio_work_add(request: &str) -> &$lt str =
+                $crate::command::ReturnsText::new(format!("RADIO_WORK add {request}"));
+
+            /// Give it back, by that id.
+            radio_work_done(id: &str) -> () = Ok_(format!("RADIO_WORK done {id}"));
+
+            /// Add or remove links of a multi-link association, by link id.
+            setup_link_reconfig(params: &str) -> () =
+                Ok_(format!("SETUP_LINK_RECONFIG {params}"));
+
+            /// Set a Wi-Fi Display subelement, or `all` at once.
+            ///
+            /// A *global* command: it goes to the socket wpa_supplicant was
+            /// given with `-g`.
+            wfd_subelem_set(subelement: &str, value: &str) -> () =
+                Ok_(format!("WFD_SUBELEM_SET {subelement} {value}"));
+
+            /// Read one back, as a hexdump. Global, like the above.
+            wfd_subelem_get(subelement: &str) -> &$lt str =
+                $crate::command::ReturnsText::new(
+                    format!("WFD_SUBELEM_GET {subelement}"));
+
             /// Start RSN pre-authentication with a BSSID.
             preauth(bssid: &str) -> () = Ok_(format!("PREAUTH {bssid}"));
 
@@ -685,6 +771,10 @@ macro_rules! for_each_supplicant_command {
             bssid_ignore_add(bssid: &str) -> () = Ok_(format!("BSSID_IGNORE {bssid}"));
 
             /// Stop refusing any of them.
+            ///
+            /// `BLACKLIST` is a deprecated alias upstream keeps for the
+            /// three verbs above and is deliberately not offered: it is the
+            /// same command under a name the project has moved off.
             bssid_ignore_clear() -> () = Ok_(String::from("BSSID_IGNORE clear"));
 
             /// How long a BSS may go unseen before it is dropped, in seconds.
