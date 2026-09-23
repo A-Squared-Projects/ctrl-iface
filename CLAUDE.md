@@ -125,7 +125,12 @@ either.
   emitter, and the lifetime is passed *in* to dodge `macro_rules` hygiene.
 - `client.rs` / `asynchronous.rs` — the drivers. Typestate `Client` →
   `Attached`; `AttachError` carries the client back rather than losing it.
-- `hostapd.rs` — `Hostapd` wraps `Client`. `Link` routes through `LINKID`.
+- `hostapd.rs` — `Hostapd` wraps `Client`. `Link` routes through `LINKID`,
+  `hostapd::Interface` through `IFNAME=`; `client::Interface` is the same
+  prefix on the supplicant's global socket. A router classifies its own
+  refusal before the wrapped command parses it, and renames the error to
+  the text that went out — a permissive parser would read
+  `FAIL-NO-IFNAME-MATCH` as a block of no fields.
 - Per-subject modules (`p2p`, `nan`, `wps`, `dpp`, `qos`, …) hold the big
   parameter sets as builders and free functions sent with `send()`.
 

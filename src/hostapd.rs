@@ -29,8 +29,8 @@
 
 use crate::client::{AttachError, Attached, Builder, Client};
 use crate::command::{
-    Command, GetCapability, GetInterfaces, GetMib, GetPmksa, GetStation, GetStatus, Ok_, Ping,
-    Pmksa, Raw, Reply, ReturnsText, SetVariable, Which, Words,
+    Command, GetCapability, GetInterfaces, GetMib, GetPmksa, GetStation, GetStatus, Ok_,
+    OnInterface, Ping, Pmksa, Raw, Reply, ReturnsText, SetVariable, Which, Words,
 };
 use crate::error::{Error, Result};
 use crate::pasn::Cache;
@@ -404,7 +404,9 @@ impl<C: Command> Command for Routed<C> {
                 reply: text.to_owned(),
             });
         }
-        self.command.parse(reply)
+        self.command
+            .parse(reply)
+            .map_err(|error| error.sent_as(&self.to_command()))
     }
 }
 
@@ -459,6 +461,54 @@ impl Link<'_> {
     for_each_hostapd_command!(link_commands, 'b);
 }
 
+/// One BSS addressed through hostapd's global control socket.
+///
+/// The global socket - the one `-g` opens - reads `IFNAME=<name>` off the
+/// front of a command and hands the rest to that BSS's own dispatcher, so
+/// every command [`Hostapd`] has works here against one BSS. It is the
+/// same shape as [`Link`], one layer out: `LINKID` picks a link of a
+/// multi-link device, `IFNAME=` picks a BSS of a daemon.
+///
+/// The global verbs read the other way round. `ADD`, `REMOVE` and `FLUSH`
+/// are answered by the global socket itself, so they belong on the
+/// [`Hostapd`] and are refused through the prefix.
+///
+/// `ATTACH` is not offered here although hostapd would route it: attaching
+/// through the prefix would put this connection on one BSS's monitor list,
+/// and the typestate that makes an attached connection a distinct type
+/// lives on the client. [`Hostapd::attach`] on a global socket hears every
+/// BSS.
+#[derive(Debug)]
+pub struct Interface<'a> {
+    hostapd: &'a mut Hostapd,
+    name: &'a str,
+}
+
+impl Interface<'_> {
+    /// Which BSS this addresses.
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    /// Run one command against this BSS.
+    ///
+    /// A name the daemon does not hold comes back as [`Error::Refused`]
+    /// carrying `FAIL-NO-IFNAME-MATCH`, which is the router's own answer and
+    /// not the BSS's: the command never ran.
+    pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
+        let ifname = self.name;
+        self.hostapd.send(OnInterface { ifname, command }, buf)
+    }
+
+    /// Send a command verbatim to this BSS and take its reply unread.
+    pub fn request<'b>(&mut self, command: &str, buf: &'b mut Buf) -> Result<Reply<'b>> {
+        self.send(Raw(command), buf)
+    }
+
+    for_each_shared_command!(link_commands, 'b);
+    for_each_hostapd_command!(link_commands, 'b);
+}
+
 impl Hostapd {
     /// Address one link of a multi-link device.
     ///
@@ -468,5 +518,17 @@ impl Hostapd {
     /// is refused.
     pub fn link(&mut self, id: LinkId) -> Link<'_> {
         Link { hostapd: self, id }
+    }
+
+    /// Address one BSS through a global control socket.
+    ///
+    /// Only meaningful on the socket `-g` opens. An ordinary per-BSS socket
+    /// has no router in front of its dispatcher, so the prefix reaches it as
+    /// part of the command and is refused.
+    pub fn interface<'a>(&'a mut self, name: &'a str) -> Interface<'a> {
+        Interface {
+            hostapd: self,
+            name,
+        }
     }
 }

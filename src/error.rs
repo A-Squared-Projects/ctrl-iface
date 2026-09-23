@@ -115,5 +115,26 @@ pub enum Error {
     Parse(#[from] ParseError),
 }
 
+impl Error {
+    /// Name the command as it went out, rather than as it was written.
+    ///
+    /// A router - `IFNAME=`, `LINKID` - sends more than the command it
+    /// wraps, and the wrapped command knows only its own text, so a refusal
+    /// it reads names half of what was sent. Which interface or link was
+    /// addressed is the first thing a reader of the error wants.
+    pub(crate) fn sent_as(self, command: &str) -> Error {
+        match self {
+            Error::Refused { reply, .. } => Error::Refused {
+                command: command.to_owned(),
+                reply,
+            },
+            Error::UnknownCommand { .. } => Error::UnknownCommand {
+                command: command.to_owned(),
+            },
+            other => other,
+        }
+    }
+}
+
 /// The result type every fallible call in this crate returns.
 pub type Result<T, E = Error> = std::result::Result<T, E>;

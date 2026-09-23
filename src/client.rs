@@ -3,8 +3,8 @@
 use crate::command::{
     AddNetwork, AddressCursor, BssCursor, Command, FreqRange, Frequencies, GetBss, GetCapability,
     GetInterfaces, GetMib, GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll,
-    GetStation, GetStatus, ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw, Reply,
-    ScanResults, SetNetwork, SetVariable, Which, Words,
+    GetStation, GetStatus, ListNetworks, NetworkCursor, Networks, Ok_, OnInterface, Ping, Pmksa,
+    Raw, Reply, ScanResults, SetNetwork, SetVariable, Which, Words,
 };
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event, Priority};
@@ -329,6 +329,64 @@ macro_rules! sync_commands {
 impl Client {
     for_each_shared_command!(sync_commands, 'b);
     for_each_supplicant_command!(sync_commands, 'b);
+}
+
+/// One interface addressed through wpa_supplicant's global control socket.
+///
+/// The global socket - the one `-g` opens - is a wrapper as much as a
+/// vocabulary: it reads `IFNAME=<name>` off the front of a command and hands
+/// the rest to that interface's own dispatcher. So every command [`Client`]
+/// has works here, against one interface, without a second socket.
+///
+/// The global verbs are the exception, and they read the other way round:
+/// `INTERFACE_ADD`, `INTERFACE_REMOVE`, `INTERFACES` and `INTERFACE_LIST`
+/// are answered by the global socket itself, so they belong on the
+/// [`Client`] and are refused through the prefix.
+///
+/// So is the monitor: wpa_supplicant answers `ATTACH`, `DETACH` and `LEVEL`
+/// in its socket layer, above the dispatcher the prefix reaches, and a
+/// monitor on the global socket hears every interface rather than this one.
+/// Attach the client, not the interface.
+#[derive(Debug)]
+pub struct Interface<'a> {
+    client: &'a mut Client,
+    name: &'a str,
+}
+
+impl Interface<'_> {
+    /// Which interface this addresses.
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
+    /// Run one command against this interface.
+    ///
+    /// A name the daemon does not hold comes back as [`Error::Refused`]
+    /// carrying `FAIL-NO-IFNAME-MATCH`, which is the router's own answer and
+    /// not the interface's: the command never ran.
+    pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
+        let ifname = self.name;
+        self.client.send(OnInterface { ifname, command }, buf)
+    }
+
+    /// Send a command verbatim to this interface and take its reply unread.
+    pub fn request<'b>(&mut self, command: &str, buf: &'b mut Buf) -> Result<Reply<'b>> {
+        self.send(Raw(command), buf)
+    }
+
+    for_each_shared_command!(sync_commands, 'b);
+    for_each_supplicant_command!(sync_commands, 'b);
+}
+
+impl Client {
+    /// Address one interface through a global control socket.
+    ///
+    /// Only meaningful on the socket `-g` opens. An ordinary per-interface
+    /// socket has no router in front of its dispatcher, so the prefix
+    /// reaches it as part of the command and is refused.
+    pub fn interface<'a>(&'a mut self, name: &'a str) -> Interface<'a> {
+        Interface { client: self, name }
+    }
 }
 
 /// A walk over the daemon's BSS table - see [`Client::bss_walk`].

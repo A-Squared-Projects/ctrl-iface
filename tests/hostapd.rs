@@ -389,6 +389,7 @@ fn the_mld_socket_names_its_own_refusals() {
         replies(vec![
             ("LINKID 3 STATUS", "NO LINKS ACTIVE\n"),
             ("LINKID 4 PING", "INVALID LINK ID\n"),
+            ("LINKID 5 STOP_AP", "FAIL\n"),
         ]),
     )
     .unwrap();
@@ -405,6 +406,17 @@ fn the_mld_socket_names_its_own_refusals() {
     match ap.link(LinkId::try_from(4).unwrap()).ping(&mut buf) {
         Err(ctrl_iface::Error::Refused { reply, .. }) => {
             assert_eq!(reply, "INVALID LINK ID")
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A refusal from the link itself names what went out, prefix and all:
+    // the command knows only its own text, and which link was addressed is
+    // the first thing a reader of the error wants
+    match ap.link(LinkId::try_from(5).unwrap()).stop_ap(&mut buf) {
+        Err(ctrl_iface::Error::Refused { command, reply }) => {
+            assert_eq!(command, "LINKID 5 STOP_AP");
+            assert_eq!(reply, "FAIL");
         }
         other => panic!("{other:?}"),
     }

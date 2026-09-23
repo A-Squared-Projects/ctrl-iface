@@ -48,6 +48,23 @@ line and nothing else — so a caller that means one link has to say which.
 `PING`, `ATTACH` and `DETACH` the MLD socket answers itself, which is why
 they stay on `Hostapd`: a monitor attached there hears every link.
 
+A global socket — the one `-g` opens, on either daemon — routes the same
+way, one layer out: `IFNAME=<name>` picks an interface of a daemon where
+`LINKID` picks a link of a device.
+
+```rust
+let mut global = Client::builder().open_path(Path::new("/var/run/wpa_supplicant-global"))?;
+global.interface("wlan0").status(&mut buf)?;
+global.interface("wlan1").scan(&mut buf)?;
+```
+
+One connection reaches every interface, so a supervisor does not need a
+socket each. A name the daemon does not hold is `FAIL-NO-IFNAME-MATCH` from
+the router, which comes back as `Error::Refused` naming the whole command —
+the interface never saw it. The global verbs read the other way round:
+`INTERFACE_ADD`, `INTERFACES` and the rest are the global socket's own, so
+they stay on the client.
+
 `Hostapd` is a wrapper over `Client` rather than a reimplementation: one
 socket loop, one set of parsers, one place for a framing bug to live. The
 command list is split three ways and each client expands the two halves that
