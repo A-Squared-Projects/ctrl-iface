@@ -104,8 +104,14 @@ impl<'a> Event<'a> {
 
     /// True if this is a request for information from the user, e.g.
     /// `CTRL-REQ-PASSWORD-1:Password needed for SSID foo`.
+    ///
+    /// [`crate::eap::Request::parse`] takes it apart and
+    /// [`crate::eap::respond`] answers it. Note what
+    /// [`name`](Event::name) holds for one of these: the field, the network
+    /// and the first word of the prompt, because the message has no space
+    /// until part-way through the prompt and this splits at the first one.
     pub fn is_request(&self) -> bool {
-        self.name.starts_with("CTRL-REQ-")
+        self.name.starts_with(crate::eap::REQUEST_PREFIX)
     }
 
     /// The `key=value` pairs in [`Event::params`], for the events that carry

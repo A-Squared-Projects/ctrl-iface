@@ -43,6 +43,11 @@ patches rather than between them — it has silently defeated anchored
 - A comment above `p2p_ctrl_asp_provision` names parameters (`id=`, `mac=`,
   `conncap=`) its own parser does not read.
 
+**A dispatch entry need not be a string literal.** `CTRL-RSP-` is matched
+as `os_strncmp(buf, WPA_CTRL_RSP, ...)` — a macro — so a regex over quoted
+strings misses it entirely. That one was found by reading the dispatcher,
+not by grepping it.
+
 **Grep the whole implementation, not one file.** Three bugs here came from
 stopping at `ctrl_iface.c`:
 

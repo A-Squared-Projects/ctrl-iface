@@ -79,6 +79,7 @@ pub mod asynchronous;
 pub mod client;
 pub mod command;
 pub mod dpp;
+pub mod eap;
 pub mod error;
 pub mod event;
 pub mod fst;
@@ -119,6 +120,7 @@ pub use asynchronous::{
     AsyncAttachError, AsyncAttached, AsyncBssWalk, AsyncClient, AsyncNetworkWalk, AsyncP2pPeerWalk,
     AsyncStationWalk,
 };
+pub use eap::{Field, Request, Verdict};
 pub use error::{Error, ParseError, Result};
 pub use event::{Disconnected, Event, EventKind, Priority, SsidTempDisabled, View};
 pub use id::{

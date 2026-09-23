@@ -281,6 +281,35 @@ rounded to a neighbour: a peer announces on the channel its own URI names, so
 a listener anywhere else hears nothing — indistinguishable from a peer that
 never announced.
 
+## Asking for a credential
+
+A network whose secret is not in the configuration — an enterprise password
+kept out of a file, a SIM response, a token's one-time code — stalls
+mid-authentication while the daemon asks for it. It asks with a `CTRL-REQ-`
+event and waits.
+
+```rust
+if let Some(request) = Request::parse(&event) {
+    wpa.ctrl_rsp(&request, &password_for(request.prompt), &mut buf)?;
+}
+```
+
+This is the one place in the interface where a command is an event's reply,
+and the only one the crate could *see* without being able to answer. The
+field and network come from the request rather than from the caller, because
+a right value against a wrong id is a refusal that reads like a rejected
+credential.
+
+`Request::parse` rather than the `View` trait: `Event::parse` splits a
+message at its first space, and in `CTRL-REQ-PASSWORD-1:Password needed for
+SSID foo` that falls in the middle of the prompt — so the field, the network
+and the first word of the prompt are all inside what `Event` calls the name.
+
+A field this crate does not know yields `None` rather than a best guess: the
+daemon keeps waiting either way, and a wrong field is a `FAIL` that looks
+like the credential was refused. `EXT_CERT_CHECK` takes `good` or `bad` and
+nothing else, so it has its own `Verdict` and its own method.
+
 ## Event levels
 
 An attached connection can ask to be told less. `LEVEL <priority>` drops

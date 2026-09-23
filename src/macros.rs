@@ -511,6 +511,25 @@ macro_rules! for_each_supplicant_command {
             wps_er_nfc_config_token(format: $crate::wps::Format, uuid: &str) -> &$lt str =
                 $crate::wps::er_nfc_config_token(format, uuid);
 
+            /// Answer a `CTRL-REQ-` request for a credential.
+            ///
+            /// The field and network come from the request, so the answer
+            /// cannot be aimed at the wrong one.
+            ctrl_rsp(request: &$crate::eap::Request<'_>, value: &str) -> () =
+                $crate::eap::respond(request, value);
+
+            /// The same, from a field and network held separately.
+            ctrl_rsp_to(
+                field: $crate::eap::Field,
+                network: NetworkId,
+                value: &str
+            ) -> () = $crate::eap::respond_to(field, network, value);
+
+            /// Accept or reject a server certificate the daemon handed out
+            /// for checking.
+            check_certificate(network: NetworkId, verdict: $crate::eap::Verdict) -> () =
+                $crate::eap::check_certificate(network, verdict);
+
             /// IEEE 802.1X EAPOL state machine logon.
             logon() -> () = Ok_(String::from("LOGON"));
 
