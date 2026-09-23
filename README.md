@@ -1,5 +1,7 @@
 # ctrl-iface
 
+[![CI](https://github.com/A-Squared-Projects/ctrl-iface/actions/workflows/ci.yml/badge.svg)](https://github.com/A-Squared-Projects/ctrl-iface/actions/workflows/ci.yml)
+
 A Rust client for the wpa_supplicant / hostapd control interface.
 
 No `wpa_cli` subprocess and no `libwpa_client`: the control interface is a

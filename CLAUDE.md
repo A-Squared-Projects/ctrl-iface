@@ -9,14 +9,20 @@ cargo test --workspace --all-features              # the whole suite
 cargo test --test hostapd                          # one file
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 cargo run -p xtask -- gen-events <path/to/wpa_ctrl.h> --version <tag>
 ```
 
 `--workspace` is not decoration: `xtask` is a workspace member with tests of
 its own, and without it the generator's tests never run.
 
-`cargo clippy -- -D warnings` and `cargo fmt --check` both pass on every
-commit. `cargo fmt` reflows code between edits, so run it *after* a batch of
+`.github/workflows/ci.yml` runs all of the above on every push and pull
+request, plus `cargo +1.75 check` for the MSRV, so they pass on every
+commit. The doc build is in there because intra-doc links are the only
+machine-checkable part of the prose, and the two command lists make them
+easy to get wrong: a method on `Client` need not exist on `Hostapd`.
+
+`cargo fmt` reflows code between edits, so run it *after* a batch of
 patches rather than between them — it has silently defeated anchored
 `replace` edits here before.
 

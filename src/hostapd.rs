@@ -8,7 +8,7 @@
 //! different halves of the same command list.
 //!
 //! The practical difference is which socket directory to look in
-//! ([`HOSTAPD_CTRL_DIR`](crate::transport::HOSTAPD_CTRL_DIR) rather than
+//! ([`HOSTAPD_CTRL_DIR`] rather than
 //! `DEFAULT_CTRL_DIR`) and which methods exist. Everything else - walks,
 //! `ATTACH`, the typestate, the borrow rules - is the same.
 //!
@@ -437,7 +437,7 @@ impl Link<'_> {
     /// Run one command against this link.
     ///
     /// `INVALID LINK ID` and `NO LINKS ACTIVE` come back as
-    /// [`Error::Refused`](crate::Error::Refused) carrying that text: neither
+    /// [`Error::Refused`] carrying that text: neither
     /// is `FAIL`, and the difference between a link that cannot exist and a
     /// device with none up yet is worth keeping.
     pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {

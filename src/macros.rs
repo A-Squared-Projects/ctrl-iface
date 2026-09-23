@@ -202,8 +202,12 @@ macro_rules! for_each_shared_command {
             /// in full.
             pmksa_flush() -> () = Ok_(String::from("PMKSA_FLUSH"));
 
-            /// Put an entry back into the PMKSA cache, as
-            /// [`pmksa_get`](Self::pmksa_get) reported it.
+            /// Put an entry back into the PMKSA cache, in the form
+            /// `PMKSA_GET` reports it.
+            ///
+            /// The verb is shared, the readback is not: `PMKSA_GET` is
+            /// wpa_supplicant's alone, so a caller seeding hostapd's cache
+            /// has the entry from somewhere else.
             pmksa_add(entry: &str) -> () = Ok_(format!("PMKSA_ADD {entry}"));
 
             /// Discard the ERP keys, so FILS and ERP re-authentication start

@@ -67,8 +67,9 @@ pub struct Publish(Service);
 /// Build a `NAN_SUBSCRIBE`.
 ///
 /// Subscribing looks for a service. Passive by default - the daemon listens
-/// for a publisher's announcements; [`Publish::active`]'s counterpart,
-/// [`Subscribe::active`], makes it ask.
+/// for the announcements a publisher makes unless
+/// [`Publish::no_unsolicited`] stopped them; [`Subscribe::active`] makes it
+/// ask instead.
 #[derive(Debug, Clone)]
 pub struct Subscribe(Service);
 

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  stable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt -c clippy
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      # --all-targets so the examples and the test files are linted too, and
+      # -D warnings so `missing_docs` from the manifest's [lints] is a failure
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # --workspace is not decoration: xtask is a member with tests of its
+      # own, and without it the event generator's tests never run
+      - name: Test
+        run: cargo test --workspace --all-features --locked
+
+      # Again with the default features, because `async` is off by default
+      # and the tokio driver is the only thing that would notice
+      - name: Test without the tokio driver
+        run: cargo test --workspace --locked
+
+      # Intra-doc links are the documentation's only machine-checkable part,
+      # and the two command lists make them easy to get wrong: a method that
+      # exists on Client need not exist on Hostapd
+      - name: Doc
+        run: cargo doc --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the toolchain
+        run: rustup toolchain install 1.75 --profile minimal
+
+      # `check`, not `test`: the dev-dependencies are free to be newer than
+      # the crate itself, and clap already needs edition 2024. What 1.75 has
+      # to build is what a dependent gets - the library, its features and
+      # the locked versions behind them
+      - name: Check at the declared rust-version
+        run: cargo +1.75 check --workspace --all-features --locked
