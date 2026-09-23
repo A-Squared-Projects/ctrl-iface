@@ -1,0 +1,155 @@
+# CLAUDE.md
+
+Guidance for Claude Code (claude.ai/code) working in this repository.
+
+## Commands
+
+```sh
+cargo test --all-features                          # the whole suite
+cargo test --test hostapd                          # one file
+cargo clippy --all-targets --all-features -- -D warnings
+cargo fmt --all
+cargo run -p xtask -- gen-events <path/to/wpa_ctrl.h> --version <tag>
+```
+
+`cargo clippy -- -D warnings` and `cargo fmt --check` both pass on every
+commit. `cargo fmt` reflows code between edits, so run it *after* a batch of
+patches rather than between them — it has silently defeated anchored
+`replace` edits here before.
+
+## Hard constraints
+
+- **`#![forbid(unsafe_code)]`.** Sockets go through `std::os::unix::net`, and
+  abstract-namespace binding through `SocketAddrExt::from_abstract_name`.
+  `AsFd`, never `AsRawFd`.
+- **`rust-version = "1.75"`**, edition 2021. The GAT in `Command::Output<'a>`
+  is why; nothing may need newer.
+- **Four runtime dependencies** — `thiserror`, `log`, `bitflags`, `hex` —
+  plus optional `tokio` behind the `async` feature. Dev-dependencies do not
+  reach consumers; `cargo tree --edges normal --depth 1` is the check.
+- **`missing_docs = "warn"`** and every public item documents *why*, not
+  what. A doc comment that restates the signature is noise; one that says
+  what the daemon does with the value is the point.
+
+## The rule that matters most
+
+**Read hostap's source before writing a command.** Not `wpa_cli`'s help, not
+`ctrl_iface.doxygen`, not memory. This has been wrong in every direction:
+
+- `wpa_cli`'s table omits verbs the dispatcher has — four NAN ones, six WPS
+  ones, `P2P_GET_DIRA`.
+- The doxygen documents `LEVEL` as "change debug level"; it is the
+  per-connection event filter, and `LOG_LEVEL` is the daemon's log level.
+- A comment above `p2p_ctrl_asp_provision` names parameters (`id=`, `mac=`,
+  `conncap=`) its own parser does not read.
+
+**Grep the whole implementation, not one file.** Three bugs here came from
+stopping at `ctrl_iface.c`:
+
+- `LEVEL` is dispatched in `ctrl_iface_unix.c`, before the command reaches
+  `wpa_supplicant_ctrl_iface_process`.
+- `STATUS`'s fields are assembled from three files; `pairwise_cipher` and
+  `key_mgmt` come from `src/rsn_supp/wpa.c`.
+- There are **five** dispatchers, not two: per-interface and global for
+  wpa_supplicant, per-BSS, MLD and global for hostapd.
+
+The mirror is at https://github.com/akiernan/hostap.git.
+
+## What the daemons do that types must capture
+
+The recurring failures are all the same shape — the daemon accepts something
+and does not do what the caller meant:
+
+- **Whole-token flags.** `p2p=1`, `solicited=0`, `ht`, `auth`, `stat` are
+  compared entire, so `p2p=0` is an *invalid parameter*, not "off". Model
+  these as present-or-absent methods, never as `bool`.
+- **Values silently dropped.** A `dscp=0` or `src_port=0` is read, found to
+  be zero and discarded. `NonZeroU8`/`NonZeroU16` say so.
+- **Leading spaces.** Most optional fields are found as `" name="`, so the
+  positional argument must come first. `mbo=` in `BSS_TM_REQ` is searched
+  *without* one, which a URL can trip.
+- **Fields that eat the rest.** `info=`, `pairing_setup_info=` and `svc_info`
+  take everything after them. They go last, and by a build method rather
+  than a setter where nothing may follow.
+- **Bases.** hostapd's `VENDOR` reads its two adjacent numbers in hex and
+  decimal. ASP takes one decimal field then three `%x`. UPnP versions are
+  hex. `sscanf %i` reads a leading `0` as octal, so nothing is zero-padded.
+- **Search order.** Fields found by scanning forward from the last match
+  must be emitted in the parser's order, not the caller's — `min_si max_si
+  min_data_rate delay_bound` in SCS is the only order that parses.
+
+State these in the doc comment and assert them in a test. The test is the
+only thing standing between a wrong guess and a bare `FAIL` on a device.
+
+## Architecture
+
+Sans-io: a pure codec with thin drivers. Proven twice — adding the tokio
+driver changed nothing in `command`, and adding `Hostapd` changed nothing
+either.
+
+- `transport.rs` — socket mechanics only. `Buf` (64 KiB), `Transport`,
+  `ClientAddress`. `SO_RCVTIMEO` makes `recv` non-restartable, so every
+  send and receive retries on `EINTR`; Python's PEP 475 does this for you
+  and Rust does not.
+- `command.rs` — the `Command` trait (`to_command` + `parse`), the shared
+  reply shapes (`Words`, `Vars`, `Frequencies`), and the readers. **Use
+  `read_text` and `read_id`**; four sites once hand-rolled the
+  `UNKNOWN COMMAND` check and drifted from `classify`.
+- `macros.rs` — the command lists, split three ways: 47 methods both daemons
+  answer, 164 wpa_supplicant-only, 46 hostapd-only. (Method counts, not verb
+  counts: some methods emit two verbs, some verbs have two methods.)
+  `Client` expands the first two,
+  `Hostapd` and `Link` the first and third. Each driver passes its own
+  emitter, and the lifetime is passed *in* to dodge `macro_rules` hygiene.
+- `client.rs` / `asynchronous.rs` — the drivers. Typestate `Client` →
+  `Attached`; `AttachError` carries the client back rather than losing it.
+- `hostapd.rs` — `Hostapd` wraps `Client`. `Link` routes through `LINKID`.
+- Per-subject modules (`p2p`, `nan`, `wps`, `dpp`, `qos`, …) hold the big
+  parameter sets as builders and free functions sent with `send()`.
+
+Replies borrow the caller's `Buf`, not the client, which is what lets a walk
+hold one reply while issuing the next command.
+
+## Tests
+
+`tests/support/mod.rs` is a `FakeSupplicant` over a **real** UNIX datagram
+socket, not a mock — the framing is the part most likely to be wrong, and a
+mock would assert the implementation's assumptions back at itself.
+
+Assert the **exact command text**. Most of these parsers fail with a bare
+`FAIL` that says nothing about which of thirty parameters was wrong, so the
+test is where the wire format is pinned. Name tests after the fact they
+establish, not the function they call.
+
+`FakeSupplicant` proves the wire format and the parse. It cannot prove the
+daemon agrees. Only the station path (scan, status, join, SAE, wrong
+passphrase) has met real hardware.
+
+## Excluded on purpose
+
+- **`CONFIG_TESTING_OPTIONS`** — 56 verbs across both daemons. They need a
+  testing build, and several export live key material or inject raw frames.
+- **`BLACKLIST`** — the deprecated alias for `BSSID_IGNORE`.
+- **`COOKIE` / `GET_COOKIE`** — `CONFIG_CTRL_IFACE_UDP`; this crate is
+  UNIX-datagram only.
+- **`DRIVER`** — Android-only on both daemons.
+
+Everything else either dispatcher matches is covered. Re-check with a
+per-dispatcher diff after pulling hostap, not a whole-file grep.
+
+## Events
+
+`src/event/generated.rs` is generated from `src/common/wpa_ctrl.h` by
+`cargo xtask gen-events`. **Regenerate, never hand-edit.** The header comment
+carries the upstream version. `parse_event` copes with names the list does
+not have, and `EventKind` is `#[non_exhaustive]` with an `Other(&str)`.
+
+## Commit messages
+
+Subject is the *what*; body is the *why*, written as facts about the final
+state — the constraint or protocol fact that decided the shape. Never
+narrate the change ("was this, is now", "used to"): the reader has the final
+state in front of them, and a story about a defunct one makes them
+reconstruct history to understand the present. A plain status note
+("No behaviour change") is fine. Say what was read from upstream to justify
+a decision. Do not name the model.
