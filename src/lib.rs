@@ -93,6 +93,7 @@ pub mod security;
 pub mod ssid;
 pub mod tdls;
 pub mod transport;
+pub mod wnm;
 pub mod wps;
 
 pub use client::{
@@ -138,4 +139,5 @@ pub use ssid::{
 };
 pub use tdls::{ChannelSwitch, LinkStatus};
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};
+pub use wnm::{Candidates, Mbo, Neighbor, Sleep, TransitionRequest};
 pub use wps::{ApPin, ApSettings, PinCheck, PushButtonTarget, Refusal};

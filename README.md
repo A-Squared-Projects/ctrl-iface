@@ -310,6 +310,35 @@ frees it**: the daemon drops the response once the last octet has been
 fetched, so a caller reading in pieces gets one pass and a reply lost to a
 short buffer is a response gone.
 
+## WNM
+
+Two halves under two build options, facing opposite ways. `CONFIG_WNM` is
+the station side — `WNM_SLEEP`, `WNM_BSS_QUERY`, `COLOC_INTF_REPORT` — which
+this device sends to the access point it is associated to. `CONFIG_WNM_AP`
+is the other side — `DISASSOC_IMMINENT`, `ESS_DISASSOC`, `BSS_TM_REQ` — sent
+to a station of *this* device's access point, and refused unless it is
+running one. The station side asks to be moved; the access point side does
+the moving.
+
+```rust
+// Ask where else to go, offering what this device has scanned
+wpa.wnm_bss_query(16, Candidates::Scanned, &mut buf)?;
+```
+
+`BSS_TM_REQ` is searched rather than tokenised, and has one sharp edge worth
+knowing before you put a query string in a URL: `mbo=` is looked for
+**without** a leading space, unlike every other field, so a URL containing
+`mbo=` is read as the MBO fields. Nothing the builder can do prevents that.
+Two smaller ones: `url=` is read to the next space, so a URL containing one
+is truncated rather than refused — and setting it changes what the message
+*means*, since the daemon marks the request ESS-disassociation-imminent
+because a URL was given.
+
+A `Neighbor` is the same five comma-separated fields for both
+`WNM_BSS_QUERY` and `BSS_TM_REQ` — upstream parses them with one function, so
+they are one type here. Its BSSID Information field is read with base-zero
+`strtol`, which is why it goes out as `0x`-prefixed hex.
+
 ## TDLS
 
 A direct link to another station on the same access point. Both stay

@@ -364,6 +364,35 @@ macro_rules! for_each_command {
             /// IEEE 802.1X EAPOL state machine logon.
             logon() -> () = Ok_(String::from("LOGON"));
 
+            /// Ask the access point for WNM sleep mode.
+            wnm_sleep(
+                mode: $crate::wnm::Sleep,
+                interval: Option<u32>,
+                tfs_request: Option<&str>
+            ) -> () = $crate::wnm::sleep(mode, interval, tfs_request);
+
+            /// Ask the access point where else this device could go.
+            wnm_bss_query(reason: u8, candidates: $crate::wnm::Candidates<'_>) -> () =
+                $crate::wnm::bss_query(reason, candidates);
+
+            /// Report interference from a radio in this same device.
+            coloc_intf_report(elements: &str) -> () =
+                $crate::wnm::coloc_intf_report(elements);
+
+            /// Tell a station of this device's access point that it is
+            /// about to be disassociated.
+            disassoc_imminent(station: &str, seconds: u32) -> () =
+                $crate::wnm::disassoc_imminent(station, seconds);
+
+            /// Tell a station the whole ESS is going away, and where to
+            /// find out why.
+            ess_disassoc(station: &str, seconds: u16, url: &str) -> () =
+                $crate::wnm::ess_disassoc(station, seconds, url);
+
+            /// Tell a station to consider moving, and where to.
+            bss_tm_req(request: $crate::wnm::TransitionRequest<'_>) -> () =
+                $crate::wnm::bss_transition_request(request);
+
             /// IEEE 802.1X EAPOL state machine logoff.
             logoff() -> () = Ok_(String::from("LOGOFF"));
 
