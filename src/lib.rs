@@ -81,6 +81,8 @@ pub mod command;
 pub mod dpp;
 pub mod error;
 pub mod event;
+pub mod fst;
+pub mod hostapd;
 pub mod id;
 pub mod interworking;
 pub mod mesh;
@@ -106,6 +108,7 @@ pub use command::{
     ScanResults, Scans, SignalMonitor,
 };
 pub use dpp::{Credential, DppConf, DppTx, DppTxStatus, OperatingChannel, Psk};
+pub use hostapd::Hostapd;
 pub use interworking::{Element, HomeRealm, Range};
 pub use params::Params;
 

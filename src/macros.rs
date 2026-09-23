@@ -229,6 +229,25 @@ macro_rules! for_each_shared_command {
             /// The daemon's debug verbosity, and whether it timestamps.
             log_level() -> LogSettings<$lt> = $crate::command::GetLogLevel;
 
+            /// Attach an interface to a Fast Session Transfer group.
+            ///
+            /// A *global* command on both daemons: it goes to the socket
+            /// the daemon was given with `-g`.
+            fst_attach(request: $crate::fst::Attach<'_>) -> () =
+                $crate::fst::attach(request);
+
+            /// Detach one from its group. Global, like the above.
+            fst_detach(ifname: &str) -> () = $crate::fst::detach(ifname);
+
+            /// Send a command to the FST manager, whose argument is a
+            /// language of its own.
+            ///
+            /// Passed through: `LIST_GROUPS`, `SESSION_ADD`,
+            /// `SESSION_INITIATE` and the rest are a nested vocabulary that
+            /// a type here would sit in front of rather than help with.
+            fst_manager(request: &str) -> &$lt str =
+                $crate::fst::manager(request);
+
             /// Set the daemon's debug verbosity.
             ///
             /// Not [`Attached::level`](crate::Attached::level), which the
@@ -899,6 +918,218 @@ macro_rules! for_each_supplicant_command {
                 provision: $crate::p2p::AspProvision<'_>,
                 status: i32
             ) -> () = $crate::p2p::asp_provision_resp(peer, provision, status);
+        }
+    };
+}
+
+/// The commands only hostapd answers.
+macro_rules! for_each_hostapd_command {
+    ($emit:ident, $lt:lifetime) => {
+        $emit! { $lt =>
+            /// Bring the access point up, using the configuration already
+            /// loaded.
+            enable() -> () = Ok_(String::from("ENABLE"));
+
+            /// Take it down, leaving the interface and the configuration.
+            disable() -> () = Ok_(String::from("DISABLE"));
+
+            /// Re-read the configuration file and apply what changed.
+            reload() -> () = Ok_(String::from("RELOAD"));
+
+            /// Re-read it without restarting the radio, for the settings
+            /// that can be changed in place.
+            reload_config() -> () = Ok_(String::from("RELOAD_CONFIG"));
+
+            /// Reload this BSS alone, leaving the others on the radio up.
+            reload_bss() -> () = Ok_(String::from("RELOAD_BSS"));
+
+            /// Re-read the PSK file, so a station's key can be added or
+            /// revoked without dropping anyone.
+            reload_wpa_psk() -> () = Ok_(String::from("RELOAD_WPA_PSK"));
+
+            /// The configuration as the access point advertises it -
+            /// `bssid`, `ssid`, `key_mgmt`, the ciphers.
+            ///
+            /// What a station would learn by associating, rather than the
+            /// whole of the configuration file.
+            get_config() -> Vars<$lt> =
+                $crate::command::GetVars::new(String::from("GET_CONFIG"));
+
+            /// What the driver reports about itself.
+            ///
+            /// Spelt `STATUS-DRIVER`, where wpa_supplicant's suffix on the
+            /// same verb is `STATUS-VERBOSE` - and hostapd matches `STATUS`
+            /// exactly, so it has no verbose form at all.
+            status_driver() -> Vars<$lt> =
+                $crate::command::GetVars::new(String::from("STATUS-DRIVER"));
+
+            /// Add a station the access point has not heard from, so it can
+            /// be talked to before it associates.
+            new_sta(address: &str) -> () = Ok_(format!("NEW_STA {address}"));
+
+            /// Poll a station with a QoS null frame, to find out whether it
+            /// is still there.
+            poll_sta(address: &str) -> () = Ok_(format!("POLL_STA {address}"));
+
+            /// Send an SA Query to a station, the protected-management-frame
+            /// way of asking the same question.
+            sa_query(address: &str) -> () = Ok_(format!("SA_QUERY {address}"));
+
+            /// Make a station authenticate again, without disassociating it.
+            eapol_reauth(address: &str) -> () = Ok_(format!("EAPOL_REAUTH {address}"));
+
+            /// Set one EAPOL state machine parameter for a station.
+            ///
+            /// The address is positional and the daemon checks for a space
+            /// at exactly offset 17, so only the full colon-separated form
+            /// is read.
+            eapol_set(address: &str, parameter: &str, value: &str) -> () =
+                Ok_(format!("EAPOL_SET {address} {parameter} {value}"));
+
+            /// The stations this access point has seen but not associated,
+            /// where tracking is on.
+            track_sta_list() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("TRACK_STA_LIST"));
+
+            /// The beacon frame this access point is sending, as a hexdump.
+            dump_beacon() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("DUMP_BEACON"));
+
+            /// A station's taxonomy signature - what its probe and
+            /// association frames say about what it is.
+            signature(address: &str) -> &$lt str =
+                $crate::command::ReturnsText::new(format!("SIGNATURE {address}"));
+
+            /// Describe a neighbouring access point, for the reports this
+            /// one hands out.
+            set_neighbor(request: $crate::hostapd::NeighborReport<'_>) -> () =
+                $crate::hostapd::set_neighbor(request);
+
+            /// Forget one, by BSSID and SSID - both, because one access
+            /// point can carry several.
+            remove_neighbor(bssid: &str, ssid: &str) -> () =
+                $crate::hostapd::remove_neighbor(bssid, ssid);
+
+            /// The neighbour report database, one entry per line.
+            show_neighbor() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("SHOW_NEIGHBOR"));
+
+            /// Ask a station where it is.
+            req_lci(address: &str) -> () = Ok_(format!("REQ_LCI {address}"));
+
+            /// Ask a station to range against others, answering the
+            /// measurement token.
+            req_range(request: $crate::hostapd::RangeRequest<'_>) -> &$lt str =
+                $crate::hostapd::req_range(request);
+
+            /// Ask a station for a beacon report, answering the measurement
+            /// token.
+            ///
+            /// The request body is the specification's own measurement
+            /// request, as a hexdump: too much of it varies by measurement
+            /// mode to be worth a type that would only be in the way.
+            req_beacon(address: &str, request: &str) -> &$lt str =
+                $crate::hostapd::req_beacon(address, request);
+
+            /// Ask a station for a link measurement, answering the token.
+            req_link_measurement(address: &str) -> &$lt str =
+                $crate::command::ReturnsText::new(
+                    format!("REQ_LINK_MEASUREMENT {address}"));
+
+            /// Announce a channel-width change to the stations.
+            notify_cw_change(channel_width: u8) -> () =
+                Ok_(format!("NOTIFY_CW_CHANGE {channel_width}"));
+
+            /// Change the BSS colour, 1 to 63. Zero disables colouring.
+            color_change(color: u8) -> () = Ok_(format!("COLOR_CHANGE {color}"));
+
+            /// Configure the access point over WPS, as an External
+            /// Registrar would.
+            wps_config(request: $crate::hostapd::WpsConfig<'_>) -> () =
+                $crate::hostapd::wps_config(request);
+
+            /// What WPS is doing now.
+            wps_get_status() -> Vars<$lt> =
+                $crate::command::GetVars::new(String::from("WPS_GET_STATUS"));
+
+            /// The QoS Map Set to advertise, as the specification spells it.
+            set_qos_map_set(map: &str) -> () = Ok_(format!("SET_QOS_MAP_SET {map}"));
+
+            /// Send the QoS Map Configure frame to one station.
+            send_qos_map_conf(address: &str) -> () =
+                Ok_(format!("SEND_QOS_MAP_CONF {address}"));
+
+            /// Tell a Hotspot 2.0 station it is being deauthenticated, and
+            /// where to find out why.
+            hs20_deauth_req(request: $crate::hostapd::DeauthRequest<'_>) -> () =
+                $crate::hostapd::hs20_deauth_req(request);
+
+            /// Ask a station to report interference from its own other
+            /// radios.
+            coloc_intf_req(address: &str, auto_report: u8, timeout: u8) -> () =
+                Ok_(format!("COLOC_INTF_REQ {address} {auto_report} {timeout}"));
+
+            /// Bind an SAE password to one station's address.
+            sae_password_bind(request: &str) -> () =
+                Ok_(format!("SAE_PASSWORD_BIND {request}"));
+
+            /// Set the DSCP policy for a station.
+            dscp_policy(request: &str) -> () = Ok_(format!("DSCP_POLICY {request}"));
+
+            /// Offer a station a DSCP policy it did not ask for.
+            send_unsolicited_dscp_req(request: &str) -> () =
+                Ok_(format!("SEND_UNSOLICITED_DSCP_REQ {request}"));
+
+            /// The RxKH list, for fast transition between access points.
+            get_rxkhs() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("GET_RXKHS"));
+
+            /// Re-read it from the configuration file.
+            reload_rxkhs() -> () = Ok_(String::from("RELOAD_RXKHS"));
+
+            /// Bring up every BSS of a multi-link device together.
+            enable_mld() -> () = Ok_(String::from("ENABLE_MLD"));
+
+            /// Take them all down.
+            disable_mld() -> () = Ok_(String::from("DISABLE_MLD"));
+
+            /// Send a RADIUS Disconnect or Change-of-Authorization request.
+            ///
+            /// Needs hostapd built as a RADIUS server.
+            dac_request(request: &str) -> () = Ok_(format!("DAC_REQUEST {request}"));
+
+            /// Send a driver-specific vendor command, answering its reply as
+            /// a hexdump.
+            ///
+            /// The vendor id is read as hex and the subcommand as decimal -
+            /// two adjacent numbers in two bases, which is the one thing
+            /// here that will not survive being guessed at.
+            vendor(request: $crate::hostapd::VendorCommand<'_>) -> &$lt str =
+                $crate::hostapd::vendor(request);
+
+            /// Stop writing to the debug log file, so it can be rotated.
+            close_log() -> () = Ok_(String::from("CLOSE_LOG"));
+
+            /// The AFC request this access point would send, as JSON.
+            afc_get_request() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("AFC_GET_REQUEST"));
+
+            /// The last response from the AFC coordinator.
+            afc_get_response() -> &$lt str =
+                $crate::command::ReturnsText::new(String::from("AFC_GET_RESPONSE"));
+
+            /// Send the request now, rather than waiting for the timer.
+            afc_send_request() -> () = Ok_(String::from("AFC_SEND_REQUEST"));
+
+            /// Bring up a BSS from a configuration file.
+            ///
+            /// A *global* command: it goes to the socket hostapd was given
+            /// with `-g`, not to a per-BSS one, because there is no BSS yet
+            /// to send it to.
+            add_bss(config: &str) -> () = Ok_(format!("ADD {config}"));
+
+            /// Take one down and remove it. Global, like the above.
+            remove_bss(ifname: &str) -> () = Ok_(format!("REMOVE {ifname}"));
         }
     };
 }

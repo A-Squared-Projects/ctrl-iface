@@ -18,6 +18,36 @@ One protocol serves both daemons — upstream implements it once, in
 `src/common/wpa_ctrl.c`, which is what `wpa_cli` and `hostapd_cli` both link.
 Point the client at hostapd's directory and everything works the same way.
 
+## Two daemons
+
+One protocol serves wpa_supplicant and hostapd — the same datagram socket,
+the same framing, the same event stream — but not with one vocabulary. Of the
+command surface here, 44 verbs reach either daemon, 145 only wpa_supplicant
+and 50 only hostapd.
+
+```rust
+use ctrl_iface::hostapd::Hostapd;
+
+let mut ap = Hostapd::open("wlan0")?;   // hostapd's control directory
+ap.enable(&mut buf)?;
+ap.set_neighbor(report, &mut buf)?;
+```
+
+`Hostapd` is a wrapper over `Client` rather than a reimplementation: one
+socket loop, one set of parsers, one place for a framing bug to live. The
+command list is split three ways and each client expands the two halves that
+apply to it, so a method exists exactly where the daemon behind it does —
+you cannot call `p2p_find()` on an access point or `enable()` on a station.
+
+Walks, `ATTACH`, the typestate and the borrow rules are identical on both.
+wpa_supplicant running its own access point proxies a few verbs
+(`DEAUTHENTICATE`, the ACL pair, `CHAN_SWITCH`) to the hostapd code inside
+it, which is why those appear on both clients.
+
+Every hostapd verb the dispatcher matches is covered, bar those needing
+`CONFIG_TESTING_OPTIONS` — 25 of them, which export live key material or
+inject raw frames.
+
 ## Replies borrow the caller's buffer
 
 Every reply is a view over the datagram still sitting in the [`Buf`] the
