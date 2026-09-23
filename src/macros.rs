@@ -197,6 +197,107 @@ macro_rules! for_each_command {
             /// Ask the daemon to shut down.
             terminate() -> () = Ok_(String::from("TERMINATE"));
 
+            /// Push-button enrolment.
+            ///
+            /// Refused `FAIL-PBC-OVERLAP` where more than one access point
+            /// has its button pressed - read it with
+            /// [`Refusal::of`](crate::wps::Refusal::of).
+            wps_pbc(target: $crate::wps::PushButtonTarget<'_>, multi_ap: Option<u8>) -> () =
+                $crate::wps::push_button(target, multi_ap);
+
+            /// PIN enrolment, answering the PIN.
+            ///
+            /// Without one the daemon generates it and answers with it;
+            /// with one it answers the same back.
+            wps_pin(
+                target: $crate::wps::Target<'_>,
+                credentials: Option<$crate::wps::PinCredentials<'_>>
+            ) -> &$lt str = $crate::wps::pin(target, credentials);
+
+            /// Generate a PIN without starting anything.
+            wps_generate_pin() -> &$lt str = $crate::wps::generate_pin();
+
+            /// Normalise and check a PIN.
+            wps_check_pin(pin: &str) -> $crate::wps::PinCheck<$lt> =
+                $crate::wps::check_pin(pin);
+
+            /// Stop enrolment in progress.
+            wps_cancel() -> () = $crate::wps::cancel();
+
+            /// Act as the Registrar towards an access point, learning its
+            /// settings or writing new ones.
+            wps_reg(bssid: &str, pin: &str, settings: Option<$crate::wps::ApSettings<'_>>) -> () =
+                $crate::wps::register(bssid, pin, settings);
+
+            /// This device's own access point PIN.
+            wps_ap_pin(action: $crate::wps::ApPin<'_>) -> &$lt str =
+                $crate::wps::ap_pin(action);
+
+            /// Enrol using a PIN carried over NFC.
+            wps_nfc(target: $crate::wps::Target<'_>) -> () = $crate::wps::nfc(target);
+
+            /// This device's configuration as a token to write to a tag.
+            wps_nfc_config_token(format: $crate::wps::Format) -> &$lt str =
+                $crate::wps::nfc_config_token(format);
+
+            /// This device's own password token.
+            wps_nfc_token(format: $crate::wps::Format) -> &$lt str =
+                $crate::wps::nfc_token(format);
+
+            /// Hand the daemon what was read off a tag.
+            wps_nfc_tag_read(payload: &str, frequency: Option<u32>) -> () =
+                $crate::wps::nfc_tag_read(payload, frequency);
+
+            /// Build a connection handover request.
+            nfc_get_handover_req(
+                format: $crate::wps::Format,
+                kind: $crate::wps::Handover
+            ) -> &$lt str = $crate::wps::nfc_get_handover_req(format, kind);
+
+            /// Build a connection handover select.
+            nfc_get_handover_sel(
+                format: $crate::wps::Format,
+                kind: $crate::wps::Handover,
+                uuid: Option<&str>
+            ) -> &$lt str = $crate::wps::nfc_get_handover_sel(format, kind, uuid);
+
+            /// Report a handover that has already happened.
+            nfc_report_handover(
+                role: $crate::wps::Role,
+                kind: $crate::wps::Handover,
+                request: &str,
+                select: &str,
+                frequency: Option<u32>
+            ) -> () = $crate::wps::nfc_report_handover(role, kind, request, select, frequency);
+
+            /// Become an External Registrar.
+            wps_er_start(filter: Option<&str>) -> () = $crate::wps::er_start(filter);
+
+            /// Stop being one.
+            wps_er_stop() -> () = $crate::wps::er_stop();
+
+            /// Accept a PIN from an enrollee.
+            wps_er_pin(uuid: &str, pin: &str, address: Option<&str>) -> () =
+                $crate::wps::er_pin(uuid, pin, address);
+
+            /// Run push-button enrolment towards an enrollee.
+            wps_er_pbc(uuid: &str) -> () = $crate::wps::er_pbc(uuid);
+
+            /// Read an access point's settings out of it.
+            wps_er_learn(uuid: &str, pin: &str) -> () = $crate::wps::er_learn(uuid, pin);
+
+            /// Use a configured network's settings for an access point.
+            wps_er_set_config(uuid: &str, id: NetworkId) -> () =
+                $crate::wps::er_set_config(uuid, id);
+
+            /// Write new settings into an access point.
+            wps_er_config(uuid: &str, pin: &str, settings: $crate::wps::ApSettings<'_>) -> () =
+                $crate::wps::er_config(uuid, pin, settings);
+
+            /// An access point's configuration as a token.
+            wps_er_nfc_config_token(format: $crate::wps::Format, uuid: &str) -> &$lt str =
+                $crate::wps::er_nfc_config_token(format, uuid);
+
             /// IEEE 802.1X EAPOL state machine logon.
             logon() -> () = Ok_(String::from("LOGON"));
 

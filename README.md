@@ -97,6 +97,33 @@ if wpa.capability("key_mgmt", false, &mut buf)?.contains(KeyMgmt::Sae.as_str()) 
 }
 ```
 
+## WPS
+
+Push-button and PIN enrolment, NFC, and the External Registrar. Four build
+options nest here, so which of these a daemon answers varies more than in any
+other family: `CONFIG_WPS` is the module, `CONFIG_WPS_NFC` adds the NFC
+commands, `CONFIG_AP` adds `WPS_AP_PIN`, and `CONFIG_WPS_ER` the `er_*` set.
+
+```rust
+// The daemon generates a PIN and answers with it, to read out at the AP
+let pin = wpa.wps_pin(Target::Any, None, &mut buf)?;
+```
+
+Most of the interface answers `OK` or a bare `FAIL`. WPS is where that stops
+being true, and the exceptions are the useful part:
+
+- `FAIL-PBC-OVERLAP` means more than one access point had its button pressed,
+  so neither could be told from the other. That is the specification working,
+  not the daemon failing, and the remedy — wait and retry — is nothing like
+  the one for `FAIL-UNKNOWN-UUID` or `FAIL-NO-AP-SETTINGS`. `Refusal::of`
+  reads a named refusal back out of the error.
+- `WPS_CHECK_PIN` answers `FAIL-CHECKSUM` on *success*: the command worked and
+  the verdict is that the digits do not check out. A bare `FAIL` there means
+  the length was wrong, which is the command failing. So it returns a
+  `PinCheck` rather than an error, and only the second case is an `Err`.
+- `WPS_PIN` answers the PIN either way — generated when none was given, echoed
+  when one was. `WPS_PIN get` generates one and starts nothing at all.
+
 ## Wi-Fi Direct
 
 The P2P commands take the parameters `ctrl_iface.doxygen` documents, typed

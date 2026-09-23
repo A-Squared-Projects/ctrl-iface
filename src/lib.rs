@@ -91,6 +91,7 @@ pub mod reply;
 pub mod security;
 pub mod ssid;
 pub mod transport;
+pub mod wps;
 
 pub use client::{
     AttachError, Attached, BssWalk, Builder, Client, NetworkWalk, P2pPeerWalk, StationWalk,
@@ -133,3 +134,4 @@ pub use ssid::{
     PASSPHRASE_MIN_LEN,
 };
 pub use transport::{interface_path, Buf, DEFAULT_CTRL_DIR, DEFAULT_TIMEOUT, HOSTAPD_CTRL_DIR};
+pub use wps::{ApPin, ApSettings, PinCheck, PushButtonTarget, Refusal};
