@@ -30,14 +30,15 @@
 use crate::client::{AttachError, Attached, Builder, Client};
 use crate::command::{
     Command, GetCapability, GetInterfaces, GetMib, GetPmksa, GetStation, GetStatus, Ok_, Ping,
-    Pmksa, Reply, ReturnsText, SetVariable, Which, Words,
+    Pmksa, Raw, Reply, ReturnsText, SetVariable, Which, Words,
 };
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::pasn::Cache;
 use crate::reply::{DriverFlags, LogLevel, LogSettings, Station, Status, Vars};
 use crate::transport::{Buf, HOSTAPD_CTRL_DIR};
 use core::fmt;
 use core::fmt::Write as _;
+use std::borrow::Cow;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
@@ -320,4 +321,152 @@ pub fn vendor(request: VendorCommand<'_>) -> ReturnsText {
         let _ = write!(text, " nested={}", u8::from(nested));
     }
     ReturnsText::new(text)
+}
+
+/// One link of a multi-link device, 0 to 14.
+///
+/// Four bits on the wire, so 15 would fit - but the daemon refuses it, and
+/// this refuses it here rather than letting `INVALID LINK ID` come back from
+/// a round trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LinkId(u8);
+
+/// A link id the daemon will not accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a link id is 0 to 14")]
+pub struct BadLinkId;
+
+impl TryFrom<u8> for LinkId {
+    type Error = BadLinkId;
+
+    fn try_from(value: u8) -> std::result::Result<Self, BadLinkId> {
+        match value < 15 {
+            true => Ok(LinkId(value)),
+            false => Err(BadLinkId),
+        }
+    }
+}
+
+impl fmt::Display for LinkId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Emit a command list as methods on [`Link`], each prefixed with `LINKID`.
+macro_rules! link_commands {
+    ($lt:lifetime => $(
+        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
+    )*) => {
+        $(
+            $(#[$meta])*
+            #[allow(clippy::needless_lifetimes)]
+            pub fn $name<$lt>(
+                &mut self,
+                $($arg: $ty,)*
+                buf: &$lt mut Buf,
+            ) -> Result<$out> {
+                self.send($ctor, buf)
+            }
+        )*
+    };
+}
+
+/// A command routed to one link, with `LINKID <n>` in front of it.
+///
+/// The prefix is not the whole of it: the MLD socket answers two refusals of
+/// its own, and they have to be told from the wrapped command's reply before
+/// that command sees them. `STATUS` parses into variables and would read
+/// `NO LINKS ACTIVE` as a block with no fields - an empty status rather than
+/// an error - which is exactly the confusion the router's refusals would
+/// otherwise cause on every permissive parser here.
+#[derive(Debug, Clone)]
+struct Routed<C> {
+    id: LinkId,
+    command: C,
+}
+
+/// What the MLD socket answers instead of passing a command down.
+const ROUTER_REFUSALS: [&str; 2] = ["INVALID LINK ID", "NO LINKS ACTIVE"];
+
+impl<C: Command> Command for Routed<C> {
+    type Output<'a> = C::Output<'a>;
+
+    fn to_command(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("LINKID {} {}", self.id, self.command.to_command()))
+    }
+
+    fn parse<'a>(&self, reply: &'a str) -> Result<C::Output<'a>> {
+        let text = reply.trim();
+        if ROUTER_REFUSALS.contains(&text) {
+            return Err(Error::Refused {
+                command: self.to_command().into_owned(),
+                reply: text.to_owned(),
+            });
+        }
+        self.command.parse(reply)
+    }
+}
+
+/// One link of a multi-link device, addressed through hostapd's MLD socket.
+///
+/// The MLD socket is a wrapper rather than a vocabulary of its own: it reads
+/// `LINKID <n>` off the front of a command and hands the rest to the
+/// ordinary per-BSS dispatcher. So every command [`Hostapd`] has works here,
+/// against one link.
+///
+/// **Without the prefix the daemon picks the first link BSS**, silently -
+/// it writes a debug line and carries on - so a caller that means one
+/// particular link has to say which, and this type is how it does.
+///
+/// `PING`, `ATTACH` and `DETACH` are answered by the MLD socket itself
+/// rather than passed down, which is why they are on [`Hostapd`] and not
+/// here: a monitor attached to that socket hears every link, not one.
+#[derive(Debug)]
+pub struct Link<'a> {
+    hostapd: &'a mut Hostapd,
+    id: LinkId,
+}
+
+impl Link<'_> {
+    /// Which link this addresses.
+    pub fn id(&self) -> LinkId {
+        self.id
+    }
+
+    /// Run one command against this link.
+    ///
+    /// `INVALID LINK ID` and `NO LINKS ACTIVE` come back as
+    /// [`Error::Refused`](crate::Error::Refused) carrying that text: neither
+    /// is `FAIL`, and the difference between a link that cannot exist and a
+    /// device with none up yet is worth keeping.
+    pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
+        self.hostapd.send(
+            Routed {
+                id: self.id,
+                command,
+            },
+            buf,
+        )
+    }
+
+    /// Send a command verbatim to this link and take its reply unread.
+    pub fn request<'b>(&mut self, command: &str, buf: &'b mut Buf) -> Result<Reply<'b>> {
+        self.send(Raw(command), buf)
+    }
+
+    for_each_shared_command!(link_commands, 'b);
+    for_each_hostapd_command!(link_commands, 'b);
+}
+
+impl Hostapd {
+    /// Address one link of a multi-link device.
+    ///
+    /// Only meaningful on hostapd's MLD control socket, which lives in its
+    /// own directory named for the MLD rather than for an interface. On an
+    /// ordinary per-BSS socket the prefix is not understood and the command
+    /// is refused.
+    pub fn link(&mut self, id: LinkId) -> Link<'_> {
+        Link { hostapd: self, id }
+    }
 }

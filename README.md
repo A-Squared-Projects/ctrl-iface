@@ -33,6 +33,19 @@ ap.enable(&mut buf)?;
 ap.set_neighbor(report, &mut buf)?;
 ```
 
+hostapd's multi-link socket is a router rather than a vocabulary of its own:
+it reads `LINKID <n>` off the front and hands the rest to the ordinary
+per-BSS dispatcher, so every command works against one link.
+
+```rust
+ap.link(LinkId::try_from(2)?).status(&mut buf)?;
+```
+
+Without the prefix the daemon picks the first link BSS *silently* — a debug
+line and nothing else — so a caller that means one link has to say which.
+`PING`, `ATTACH` and `DETACH` the MLD socket answers itself, which is why
+they stay on `Hostapd`: a monitor attached there hears every link.
+
 `Hostapd` is a wrapper over `Client` rather than a reimplementation: one
 socket loop, one set of parsers, one place for a framing bug to live. The
 command list is split three ways and each client expands the two halves that

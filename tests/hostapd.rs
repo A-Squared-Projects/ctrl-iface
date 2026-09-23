@@ -341,3 +341,71 @@ fn the_global_commands_address_the_daemon_rather_than_a_bss() {
     // A language of its own, passed through
     assert_eq!(ap.fst_manager("LIST_GROUPS", &mut buf).unwrap(), "fstg0");
 }
+
+#[test]
+fn a_link_id_prefixes_any_ordinary_command() {
+    use ctrl_iface::hostapd::LinkId;
+
+    let fake = FakeSupplicant::new(
+        "mld0",
+        replies(vec![
+            ("LINKID 2 STATUS", "state=ENABLED\nfreq=5180\n"),
+            ("LINKID 2 DISABLE", "OK\n"),
+            ("LINKID 0 STA-FIRST", "02:00:00:00:02:00\nflags=[AUTH]\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut ap, mut buf) = connect(&fake);
+
+    // The MLD socket reads the prefix off and hands the rest to the
+    // ordinary per-BSS dispatcher, so every command works against one link
+    let link = LinkId::try_from(2).unwrap();
+    assert_eq!(
+        ap.link(link).status(&mut buf).unwrap().vars().get("freq"),
+        Some("5180")
+    );
+    ap.link(link).disable(&mut buf).unwrap();
+    ap.link(LinkId::try_from(0).unwrap())
+        .request("STA-FIRST", &mut buf)
+        .unwrap();
+}
+
+#[test]
+fn a_link_id_stops_at_fourteen_although_the_field_holds_fifteen() {
+    use ctrl_iface::hostapd::LinkId;
+
+    // Four bits on the wire, but the daemon checks link_id >= 15 and
+    // refuses - so this refuses it here rather than after a round trip
+    assert!(LinkId::try_from(14).is_ok());
+    assert!(LinkId::try_from(15).is_err());
+}
+
+#[test]
+fn the_mld_socket_names_its_own_refusals() {
+    use ctrl_iface::hostapd::LinkId;
+
+    let fake = FakeSupplicant::new(
+        "mld0",
+        replies(vec![
+            ("LINKID 3 STATUS", "NO LINKS ACTIVE\n"),
+            ("LINKID 4 PING", "INVALID LINK ID\n"),
+        ]),
+    )
+    .unwrap();
+    let (mut ap, mut buf) = connect(&fake);
+
+    // Neither is FAIL, and the difference between a link that cannot exist
+    // and a device with none up yet is worth keeping
+    match ap.link(LinkId::try_from(3).unwrap()).status(&mut buf) {
+        Err(ctrl_iface::Error::Refused { reply, .. }) => {
+            assert_eq!(reply, "NO LINKS ACTIVE")
+        }
+        other => panic!("{other:?}"),
+    }
+    match ap.link(LinkId::try_from(4).unwrap()).ping(&mut buf) {
+        Err(ctrl_iface::Error::Refused { reply, .. }) => {
+            assert_eq!(reply, "INVALID LINK ID")
+        }
+        other => panic!("{other:?}"),
+    }
+}
