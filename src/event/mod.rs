@@ -48,14 +48,29 @@ pub fn is_event(message: &str) -> bool {
 }
 
 /// One unsolicited message.
+///
+/// Not necessarily an event. The daemons deliver their *log* to attached
+/// connections through the same call that carries events, so a monitor sees
+/// `TKIP countermeasures started` and `IEEE 802.1X: RSNE mismatch` alongside
+/// `CTRL-EVENT-CONNECTED`, with nothing in the framing to tell them apart.
+/// There is no reliable syntactic difference either - a log line beginning
+/// with a capitalised word parses into a plausible-looking `name` and
+/// `params`.
+///
+/// So [`name`](Event::name) is what came before the first space, not a
+/// promise that it names anything. Match on [`kind`](Event::kind) and let
+/// [`EventKind::Other`] absorb both the log and the events a release added
+/// after this one, or filter the noise at the source with
+/// [`Attached::level`](crate::Attached::level), which is what it is for.
 #[derive(Debug, Clone, Copy)]
 pub struct Event<'a> {
     /// The syslog-style level from the `<n>` prefix, [`Priority::INFO`] when
     /// the message carried no prefix.
     pub priority: Priority,
-    /// The event name, e.g. `CTRL-EVENT-CONNECTED`.
+    /// Whatever came before the first space - an event name for an event,
+    /// and the first word of the text for a log line.
     pub name: &'a str,
-    /// Whatever followed the name, unparsed.
+    /// Whatever followed it, unparsed.
     pub params: &'a str,
     /// The message exactly as received, prefix included.
     pub raw: &'a str,
@@ -98,8 +113,20 @@ impl<'a> Event<'a> {
     /// [`EventKind::Other`] rather than being lost - this interface gains
     /// messages between releases, and a caller filtering on the name is
     /// better placed to ignore them than this crate is.
+    ///
+    /// `Other` also covers the daemon's log, which arrives by the same
+    /// route: see [`Event`].
     pub fn kind(&self) -> EventKind<'a> {
         EventKind::from_name(self.name)
+    }
+
+    /// True where [`kind`](Event::kind) named this message.
+    ///
+    /// The one-line filter for "anything I recognise": it drops the
+    /// daemon's log lines and the events a later release added, which are
+    /// the same thing as far as this crate can tell them apart.
+    pub fn is_known(&self) -> bool {
+        !matches!(self.kind(), EventKind::Other(_))
     }
 
     /// True if this is a request for information from the user, e.g.

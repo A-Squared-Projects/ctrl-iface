@@ -334,3 +334,32 @@ fn the_event_level_is_set_per_connection_and_only_once_attached() {
 
     assert_eq!(fake.received(), vec!["ATTACH", "LEVEL 3"]);
 }
+
+#[test]
+fn the_daemons_log_arrives_by_the_same_route_as_its_events() {
+    // wpa_msg carries both, and there is nothing in the framing or the
+    // syntax to tell them apart - a log line beginning with a capitalised
+    // word parses into a plausible-looking name and params
+    let log = Event::parse("<3>TKIP countermeasures started\n");
+    assert_eq!(log.name, "TKIP");
+    assert_eq!(log.params, "countermeasures started");
+    assert!(!log.is_known());
+
+    let prose = Event::parse("<3>IEEE 802.1X: RSNE mismatch\n");
+    assert_eq!(prose.name, "IEEE");
+    assert!(!prose.is_known());
+
+    let event = Event::parse("<3>CTRL-EVENT-CONNECTED - Connection completed\n");
+    assert!(event.is_known());
+    assert_eq!(event.kind(), EventKind::CtrlEventConnected);
+}
+
+#[test]
+fn an_event_the_header_never_declared_is_still_named() {
+    // src/ap/wpa_auth.c emits this with no #define behind it, so the
+    // generator is given it explicitly rather than reading it from the
+    // header - see UNDECLARED in xtask
+    let event = Event::parse("<3>EAPOL-4WAY-HS-COMPLETED 02:00:00:00:01:00\n");
+    assert_eq!(event.kind(), EventKind::Eapol4wayHsCompleted);
+    assert!(event.is_known());
+}

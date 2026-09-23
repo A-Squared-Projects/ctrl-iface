@@ -5,12 +5,15 @@ Guidance for Claude Code (claude.ai/code) working in this repository.
 ## Commands
 
 ```sh
-cargo test --all-features                          # the whole suite
+cargo test --workspace --all-features              # the whole suite
 cargo test --test hostapd                          # one file
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 cargo run -p xtask -- gen-events <path/to/wpa_ctrl.h> --version <tag>
 ```
+
+`--workspace` is not decoration: `xtask` is a workspace member with tests of
+its own, and without it the generator's tests never run.
 
 `cargo clippy -- -D warnings` and `cargo fmt --check` both pass on every
 commit. `cargo fmt` reflows code between edits, so run it *after* a batch of
