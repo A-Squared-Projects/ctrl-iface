@@ -685,9 +685,10 @@ macro_rules! for_each_command {
 
             /// Set the daemon's debug verbosity.
             ///
-            /// `LOG_LEVEL`, which the interface's own documentation still
-            /// calls `LEVEL` - a name no released daemon has ever answered
-            /// to.
+            /// Not [`Attached::level`](crate::Attached::level), which the
+            /// interface's documentation lists next to this one: that sets
+            /// how much one connection is told, and this sets how much the
+            /// daemon writes to its own log.
             set_log_level(level: LogLevel, timestamps: Option<bool>) -> () =
                 $crate::command::SetLogLevel { level, timestamps };
 

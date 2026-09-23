@@ -237,6 +237,29 @@ rounded to a neighbour: a peer announces on the channel its own URI names, so
 a listener anywhere else hears nothing — indistinguishable from a peer that
 never announced.
 
+## Event levels
+
+An attached connection can ask to be told less. `LEVEL <priority>` drops
+events below the priority given — the `<n>` prefix `events.rs` already parses
+— and it does so *per connection*, so a second attached connection keeps its
+own setting.
+
+```rust
+let mut monitor = Client::open("wlan0")?.attach(&mut buf).map_err(|e| e.source)?;
+monitor.level(Priority::INFO, &mut buf)?;
+```
+
+It lives on `Attached` rather than `Client` because the daemon looks the
+sender up among its attached monitors and refuses one that is not there:
+there is nothing to set the level of until `ATTACH` has been sent, which the
+typestate says rather than the documentation. Distinct from `LOG_LEVEL`,
+which sets what the daemon writes to its own log rather than what it sends
+you.
+
+wpa_supplicant answers `LEVEL` in `ctrl_iface_unix.c`, before its command
+dispatcher sees it, which is why it does not appear in `ctrl_iface.c`'s table
+of commands.
+
 ## NAN (Neighbor Awareness Networking)
 
 Two features under one prefix, which is why a daemon can answer some of these

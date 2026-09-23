@@ -246,7 +246,9 @@ impl Publish {
     /// numbers them.
     ///
     /// Naming any of these turns [`security_required`](Self::security_required)
-    /// on unless it has been set explicitly.
+    /// on unless it has been set explicitly - which
+    /// [`Subscribe::cipher_suites`] does *not* do, so the two sides of the
+    /// same service are not configured the same way.
     pub fn cipher_suites(mut self, suites: &[u8]) -> Self {
         let list: Vec<String> = suites.iter().map(u8::to_string).collect();
         self.0.params = self.0.params.set("cipher_suites", list.join(","));
@@ -300,6 +302,19 @@ impl Publish {
 }
 
 impl Subscribe {
+    /// The cipher suites this side accepts for a data path, as the
+    /// specification numbers them.
+    ///
+    /// Unlike [`Publish::cipher_suites`], naming these does *not* turn
+    /// [`security_required`](Self::security_required) on: the subscribe
+    /// parser has no such default, so a subscriber that needs security has
+    /// to say so.
+    pub fn cipher_suites(mut self, suites: &[u8]) -> Self {
+        let list: Vec<String> = suites.iter().map(u8::to_string).collect();
+        self.0.params = self.0.params.set("cipher_suites", list.join(","));
+        self
+    }
+
     /// Ask for the service rather than waiting to be told about it.
     /// `active=1`.
     pub fn active(mut self) -> Self {
@@ -397,6 +412,14 @@ pub fn transmit(handle: u32, req_instance_id: u32, address: &str, ssi: Option<&s
 /// `NAN_FLUSH` - drop every USD service, published and subscribed.
 pub fn flush() -> Ok_ {
     Ok_::new(String::from("NAN_FLUSH"))
+}
+
+/// `NAN_SEND_NIK <peer>` - send this device's NAN identity key to a peer.
+///
+/// How a paired peer is given what it needs to recognise this device again
+/// behind a changed address. Needs `CONFIG_PASN` on top of `CONFIG_NAN`.
+pub fn send_nik(peer: &str) -> Ok_ {
+    Ok_::new(format!("NAN_SEND_NIK {peer}"))
 }
 
 /// `NAN_NIK_FLUSH` - drop the stored NAN identity keys, so pairings have to

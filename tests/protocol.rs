@@ -4,7 +4,7 @@ mod support;
 
 use ctrl_iface::event::View;
 use ctrl_iface::{
-    BssMask, Buf, Client, Error, Event, EventKind, ScanResult, Ssid, SsidTempDisabled,
+    BssMask, Buf, Client, Error, Event, EventKind, Priority, ScanResult, Ssid, SsidTempDisabled,
 };
 use std::time::Duration;
 use support::{replies, silence, FakeSupplicant};
@@ -311,4 +311,26 @@ fn a_known_name_is_a_value_and_an_unknown_one_survives_verbatim() {
         EventKind::from_name("STA-OPMODE-N_SS-CHANGED"),
         EventKind::StaOpmodeNSsChanged
     );
+}
+
+#[test]
+fn the_event_level_is_set_per_connection_and_only_once_attached() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![("ATTACH", "OK\n"), ("LEVEL 3", "OK\n")]),
+    )
+    .unwrap();
+    let mut buf = Buf::new();
+    let client = Client::builder()
+        .timeout(Duration::from_millis(500))
+        .open_path(fake.path())
+        .unwrap();
+
+    // The daemon looks the sender up among its attached monitors and
+    // refuses one that is not there, so this cannot be sent before ATTACH -
+    // which the typestate says rather than the documentation
+    let mut monitor = client.attach(&mut buf).map_err(|e| e.source).unwrap();
+    monitor.level(Priority::INFO, &mut buf).unwrap();
+
+    assert_eq!(fake.received(), vec!["ATTACH", "LEVEL 3"]);
 }

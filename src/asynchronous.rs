@@ -12,7 +12,7 @@ use crate::command::{
     ScanResults, SetNetwork, SetVariable, Which, Words,
 };
 use crate::error::{Error, Result};
-use crate::event::{is_event, Event};
+use crate::event::{is_event, Event, Priority};
 use crate::id::{CredId, DeviceIdentityId, NetworkId};
 use crate::p2p::Dira;
 use crate::pasn::Cache;
@@ -309,6 +309,27 @@ impl AsyncAttached {
                 source,
             }),
         }
+    }
+
+    /// `LEVEL <priority>` - how much this connection is told.
+    ///
+    /// Every event carries a priority in its `<n>` prefix, and this drops
+    /// the ones below the level given, for this connection alone. A second
+    /// connection attached to the same daemon keeps its own.
+    ///
+    /// It belongs here rather than on [`AsyncClient`] because the daemon
+    /// looks the sender up among its attached monitors and refuses a
+    /// connection that is not one - there is nothing to set the level of
+    /// until `ATTACH` has been sent.
+    ///
+    /// Distinct from
+    /// [`AsyncClient::set_log_level`], which sets what the daemon writes to
+    /// its own log rather than what it sends here. wpa_supplicant handles
+    /// this one before its command dispatcher ever sees it, in
+    /// `ctrl_iface_unix.c`, which is why it is absent from the table of
+    /// commands in `ctrl_iface.c`.
+    pub async fn level(&mut self, priority: Priority, buf: &mut Buf) -> Result<()> {
+        self.send(Ok_(format!("LEVEL {}", priority.0)), buf).await
     }
 
     /// The command surface, unchanged.
