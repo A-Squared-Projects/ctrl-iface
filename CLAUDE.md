@@ -22,6 +22,14 @@ commit. The doc build is in there because intra-doc links are the only
 machine-checkable part of the prose, and the two command lists make them
 easy to get wrong: a method on `Client` need not exist on `Hostapd`.
 
+The lint job floats on stable and is not pinned. A Rust release can
+therefore turn a green tree red without anything here changing, and the
+fix is to take the lint's advice, not to pin the toolchain: the first run
+found a `sort_by` that 1.94 had no opinion about and 1.98 does. The
+compatibility guarantee is pinned separately, in the MSRV job. A local
+toolchain older than the runner's will not reproduce these - `rustup
+update stable` before concluding that a lint failure is spurious.
+
 `cargo fmt` reflows code between edits, so run it *after* a batch of
 patches rather than between them — it has silently defeated anchored
 `replace` edits here before.
