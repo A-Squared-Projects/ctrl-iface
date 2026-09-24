@@ -429,3 +429,28 @@ fn a_buffer_never_prints_what_it_holds() {
     assert!(!printed.contains("hunter2"), "{printed}");
     assert!(printed.starts_with("Buf {"), "{printed}");
 }
+
+#[test]
+fn every_declared_name_survives_the_round_trip() {
+    // The generator writes two matches from one list - name to variant and
+    // variant back to name - and nothing but this says they agree. A
+    // mismatched pair would parse an event as the wrong kind, which no
+    // type can catch
+    for name in ctrl_iface::event::ALL_NAMES {
+        let message = format!("<3>{name} some=payload\n");
+        let event = Event::parse(&message);
+        assert_eq!(event.name, name);
+        let kind = event.kind();
+        assert!(event.is_known(), "{name} parsed as Other");
+        assert_eq!(kind.as_str(), name, "{name} did not come back as itself");
+        assert_eq!(EventKind::from_name(name), kind);
+    }
+}
+
+#[test]
+fn a_name_the_list_has_never_heard_of_keeps_itself() {
+    let event = Event::parse("<3>CTRL-EVENT-FROM-THE-FUTURE x=1\n");
+    assert_eq!(event.kind(), EventKind::Other("CTRL-EVENT-FROM-THE-FUTURE"));
+    assert!(!event.is_known());
+    assert_eq!(event.kind().as_str(), "CTRL-EVENT-FROM-THE-FUTURE");
+}

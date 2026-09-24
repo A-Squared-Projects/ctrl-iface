@@ -265,3 +265,109 @@ fn a_credential_is_not_printed_by_debugging_it() {
         .as_str()
         .contains(&hex_field("hunter2hunter2").unwrap()));
 }
+
+#[test]
+fn every_dpp_command_is_the_verb_the_daemon_matches() {
+    // The rule this file exists for: assert the exact command text. Most of
+    // these parsers answer a bare FAIL that says nothing about which of
+    // thirty parameters was wrong, so a verb spelt wrong here is a silent
+    // failure on hardware and nowhere else
+    let params = Params::new().set("own", BootstrapId(1));
+    let text = |command: &dyn Fn() -> String| command();
+
+    assert_eq!(
+        text(&|| dpp::stop_listen().to_command().into_owned()),
+        "DPP_STOP_LISTEN"
+    );
+    assert_eq!(
+        text(&|| dpp::stop_chirp().to_command().into_owned()),
+        "DPP_STOP_CHIRP"
+    );
+    assert_eq!(
+        text(&|| dpp::controller_stop().to_command().into_owned()),
+        "DPP_CONTROLLER_STOP"
+    );
+    assert_eq!(
+        dpp::chirp(&params).to_command(),
+        "DPP_CHIRP own=1",
+        "the example's announce role sends this"
+    );
+    assert_eq!(
+        dpp::push_button(&Params::new()).to_command(),
+        "DPP_PUSH_BUTTON"
+    );
+    assert_eq!(
+        dpp::controller_start(&Params::new()).to_command(),
+        "DPP_CONTROLLER_START"
+    );
+    assert_eq!(dpp::ca_set(&params).to_command(), "DPP_CA_SET own=1");
+    assert_eq!(dpp::conf_set(&params).to_command(), "DPP_CONF_SET own=1");
+    assert_eq!(
+        dpp::configurator_sign(&params).to_command(),
+        "DPP_CONFIGURATOR_SIGN own=1"
+    );
+}
+
+#[test]
+fn a_uri_reaches_the_daemon_whichever_way_it_was_read() {
+    // Four commands for one job, because where the URI came from decides
+    // what the daemon does with it: a scanned QR is a peer to authenticate,
+    // an NFC handover is half of an exchange already under way
+    let uri = "DPP:C:81/6;M:020000000100;K:MDkw;;";
+    assert_eq!(dpp::qr_code(uri).to_command(), format!("DPP_QR_CODE {uri}"));
+    assert_eq!(dpp::nfc_uri(uri).to_command(), format!("DPP_NFC_URI {uri}"));
+    assert_eq!(
+        dpp::nfc_handover_req(uri).to_command(),
+        format!("DPP_NFC_HANDOVER_REQ {uri}")
+    );
+    assert_eq!(
+        dpp::nfc_handover_sel(uri).to_command(),
+        format!("DPP_NFC_HANDOVER_SEL {uri}")
+    );
+}
+
+#[test]
+fn an_entry_is_read_back_and_written_to_by_id() {
+    let id = BootstrapId(4);
+    assert_eq!(dpp::bootstrap_info(id).to_command(), "DPP_BOOTSTRAP_INFO 4");
+    assert_eq!(
+        dpp::bootstrap_set(id, &Params::new().set("conf", "sta-psk")).to_command(),
+        "DPP_BOOTSTRAP_SET 4 conf=sta-psk"
+    );
+    assert_eq!(
+        dpp::configurator_set(ConfiguratorId(2), &Params::new().set("conf", "sta-sae"))
+            .to_command(),
+        "DPP_CONFIGURATOR_SET 2 conf=sta-sae"
+    );
+    assert_eq!(
+        dpp::configurator_get_key(ConfiguratorId(2)).to_command(),
+        "DPP_CONFIGURATOR_GET_KEY 2"
+    );
+}
+
+#[test]
+fn the_pass_through_commands_are_sent_as_written() {
+    // Arguments rather than parameters: these three take shapes that have
+    // not settled upstream, and a builder frozen against a moving target
+    // would be wrong more often than it helped
+    assert_eq!(
+        dpp::reconfig("1 iter=5").to_command(),
+        "DPP_RECONFIG 1 iter=5"
+    );
+    assert_eq!(
+        dpp::relay_add_controller("192.0.2.1 hash").to_command(),
+        "DPP_RELAY_ADD_CONTROLLER 192.0.2.1 hash"
+    );
+    assert_eq!(
+        dpp::relay_remove_controller("192.0.2.1").to_command(),
+        "DPP_RELAY_REMOVE_CONTROLLER 192.0.2.1"
+    );
+}
+
+#[test]
+fn a_value_that_carries_no_bytes_is_refused_rather_than_sent_empty() {
+    // The daemon takes `ssid=` with nothing after it and fails the exchange
+    // later, with no event and no log line
+    assert!(hex_field("").is_err());
+    assert_eq!(hex_field("home").unwrap(), "686f6d65");
+}

@@ -16,7 +16,7 @@
 
 mod generated;
 
-pub use generated::EventKind;
+pub use generated::{EventKind, ALL_NAMES};
 
 use crate::error::ParseError;
 

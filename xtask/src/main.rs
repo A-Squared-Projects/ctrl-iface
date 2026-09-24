@@ -234,6 +234,20 @@ fn render(names: &[Define], version: &str) -> String {
         ));
     }
     out.push_str("            Self::Other(name) => name,\n        }\n    }\n}\n");
+
+    // The same list a third time, as data rather than as match arms. The
+    // two matches above are written from one source and nothing else says
+    // they agree, so the round-trip test needs a list that is not either of
+    // them - a variant mapped to the wrong name would otherwise parse an
+    // event as the wrong kind with no way to notice
+    out.push_str(
+        "\n/// Every name this list declares, in the order it declares them.\n         ///\n         /// For the round-trip test: [`EventKind::from_name`] and\n         /// [`EventKind::as_str`] are two matches written from one source,\n         /// and a pair that disagreed would read an event as the wrong kind.\n         pub const ALL_NAMES: [&str; ",
+    );
+    out.push_str(&format!("{}] = [\n", names.len()));
+    for define in names {
+        out.push_str(&format!("    {:?},\n", define.wire));
+    }
+    out.push_str("];\n");
     out
 }
 

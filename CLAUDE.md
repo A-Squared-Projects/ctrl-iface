@@ -220,6 +220,14 @@ establish, not the function they call.
 daemon agrees. Only the station path (scan, status, join, SAE, wrong
 passphrase) has met real hardware.
 
+**Every command method has a test asserting its text.** `tests/surface.rs`
+holds the ones no family test reaches, so the count stays at zero; the
+check is a few lines of grep over `macros.rs` against `tests/`. Line
+coverage is 84% and is the wrong number to chase — most of the remainder
+is generated one-line methods and view accessors, where a call adds a
+covered line and no information. What is worth checking is that no command
+goes out unasserted, and that the parsers have a case each.
+
 ## Secrets
 
 A passphrase, a PSK and a DPP configuration all travel through this crate,

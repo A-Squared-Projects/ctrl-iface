@@ -161,3 +161,16 @@ fn the_free_functions_and_the_methods_build_the_same_text() {
         "CTRL-RSP-EXT_CERT_CHECK-1:good"
     );
 }
+
+#[test]
+fn a_request_for_a_credential_is_told_from_an_event() {
+    // CTRL-REQ- arrives on the same socket as the events and looks like
+    // one, so `is_request` is what a monitor loop branches on before it
+    // reaches for a view
+    let request = Event::parse("<3>CTRL-REQ-PASSWORD-1:Password needed for SSID home\n");
+    assert!(request.is_request());
+    assert!(!Event::parse("<3>CTRL-EVENT-CONNECTED - Connection to x\n").is_request());
+    // the response prefix is not the request prefix, and a monitor that
+    // confused them would answer its own question
+    assert!(!Event::parse("<3>CTRL-RSP-PASSWORD-1:hunter2\n").is_request());
+}
