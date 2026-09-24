@@ -9,26 +9,18 @@
 mod support;
 
 use ctrl_iface::event::View;
-use ctrl_iface::{AsyncClient, BssMask, Buf, Client, Error, ScanResult, Ssid, SsidTempDisabled};
+use ctrl_iface::{BssMask, Error, ScanResult, Ssid, SsidTempDisabled};
 use std::time::Duration;
-use support::{replies, silence, FakeSupplicant};
+use support::{connect_async, replies, silence, FakeSupplicant};
 
 const SCAN_RESULTS: &str = "bssid / frequency / signal level / flags / ssid\n\
 00:09:5b:95:e0:4e\t2412\t208\t[WPA2-PSK-CCMP][ESS]\tjkm private\n\
 02:55:24:33:77:a3\t2462\t187\t[WPA2-PSK-CCMP][ESS]\tCaf\\xc3\\xa9\n";
 
-fn connect(fake: &FakeSupplicant) -> (AsyncClient, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path_async(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
-
 #[tokio::test]
 async fn ping_answers_pong() {
     let fake = FakeSupplicant::new("wlan0", replies(vec![("PING", "PONG\n")])).unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     assert!(wpa.ping(&mut buf).await.unwrap());
     assert_eq!(fake.received(), vec!["PING"]);
@@ -44,7 +36,7 @@ async fn status_decodes_the_ssid_to_octets() {
         )]),
     )
     .unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     let status = wpa.status(&mut buf).await.unwrap();
     assert_eq!(status.wpa_state(), Some("COMPLETED"));
@@ -57,7 +49,7 @@ async fn status_decodes_the_ssid_to_octets() {
 #[tokio::test]
 async fn scan_results_parse_every_row() {
     let fake = FakeSupplicant::new("wlan0", replies(vec![("SCAN_RESULTS", SCAN_RESULTS)])).unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     let results = wpa.scan_results(&mut buf).await.unwrap();
     let rows: Vec<ScanResult> = results.iter().collect();
@@ -74,7 +66,7 @@ async fn a_refusal_and_an_unknown_command_are_different_outcomes() {
         replies(vec![("DISCONNECT", "FAIL\n"), ("SCAN", "OK\n")]),
     )
     .unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     wpa.command("SCAN", &mut buf)
         .await
@@ -94,7 +86,7 @@ async fn a_refusal_and_an_unknown_command_are_different_outcomes() {
 #[tokio::test]
 async fn a_silent_daemon_times_out_without_claiming_the_command_failed() {
     let fake = FakeSupplicant::new("wlan0", replies(vec![("SCAN", silence())])).unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     match wpa.command("SCAN", &mut buf).await {
         Err(Error::Timeout { command }) => assert_eq!(command, "SCAN"),
@@ -124,7 +116,7 @@ async fn the_bss_walk_holds_its_place_by_id() {
         ]),
     )
     .unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     let mut names = Vec::new();
     let mut walk = wpa.bss_walk(None);
@@ -150,7 +142,7 @@ async fn the_mask_always_carries_id_because_the_walk_is_keyed_on_it() {
         )]),
     )
     .unwrap();
-    let (mut wpa, mut buf) = connect(&fake);
+    let (mut wpa, mut buf) = connect_async(&fake);
 
     let mut walk = wpa.bss_walk(Some(mask));
     let bss = walk.next(&mut buf).await.unwrap().expect("the first BSS");
@@ -173,7 +165,7 @@ async fn an_event_arriving_mid_command_is_set_aside_not_mistaken_for_the_reply()
         ]),
     )
     .unwrap();
-    let (client, mut buf) = connect(&fake);
+    let (client, mut buf) = connect_async(&fake);
     let mut monitor = client.attach(&mut buf).await.map_err(|e| e.source).unwrap();
 
     let reply = monitor.request("STATUS", &mut buf).await.unwrap();
@@ -191,7 +183,7 @@ async fn an_event_arriving_mid_command_is_set_aside_not_mistaken_for_the_reply()
 #[tokio::test]
 async fn an_unsolicited_event_reaches_an_attached_connection() {
     let fake = FakeSupplicant::new("wlan0", replies(vec![("ATTACH", "OK\n")])).unwrap();
-    let (client, mut buf) = connect(&fake);
+    let (client, mut buf) = connect_async(&fake);
     let mut monitor = client.attach(&mut buf).await.map_err(|e| e.source).unwrap();
 
     fake.send_event(
@@ -215,7 +207,7 @@ async fn an_unsolicited_event_reaches_an_attached_connection() {
 #[tokio::test]
 async fn a_cancelled_wait_loses_nothing() {
     let fake = FakeSupplicant::new("wlan0", replies(vec![("ATTACH", "OK\n")])).unwrap();
-    let (client, mut buf) = connect(&fake);
+    let (client, mut buf) = connect_async(&fake);
     let mut monitor = client.attach(&mut buf).await.map_err(|e| e.source).unwrap();
 
     // Give up long before anything arrives

@@ -118,11 +118,31 @@ impl Command for Raw<'_> {
     }
 }
 
+/// Where a command has to pass through a router before it reaches a
+/// dispatcher.
+///
+/// Both daemons put one in front of some sockets: the global socket reads
+/// `IFNAME=<name>` and hands the rest to that interface, hostapd's MLD
+/// socket reads `LINKID <n>` and hands the rest to that link. A router is
+/// not a command, and what it answers is not the command's answer - so the
+/// prefix and the refusals travel together, and [`Routed`] tells one from
+/// the other before the wrapped command sees either.
+pub trait Router {
+    /// The text that goes in front of a routed command.
+    fn prefix(&self) -> Cow<'_, str>;
+
+    /// What this router answers instead of passing the command down.
+    ///
+    /// These are the router's own words, not the dispatcher's, and they are
+    /// matched whole: a reply that merely starts with one is the
+    /// dispatcher's business.
+    fn refusals(&self) -> &'static [&'static str];
+}
+
 /// What a global control socket answers for an interface it does not have.
 pub const REPLY_NO_IFNAME_MATCH: &str = "FAIL-NO-IFNAME-MATCH";
 
-/// A command sent through a global control socket to one interface, with
-/// `IFNAME=<name>` in front of it.
+/// One interface of a daemon, addressed through a global control socket.
 ///
 /// A global socket - wpa_supplicant's `-g`, hostapd's `-g` - has a
 /// vocabulary of its own and reaches the per-interface dispatcher only
@@ -130,39 +150,57 @@ pub const REPLY_NO_IFNAME_MATCH: &str = "FAIL-NO-IFNAME-MATCH";
 /// daemons read it the same way and both check it before anything else, so
 /// the prefix wins over a global verb of the same name.
 ///
-/// The router answers `FAIL-NO-IFNAME-MATCH` for a name it does not hold,
-/// and this reads that before the wrapped command does. A permissive parser
-/// would otherwise take it for an answer: `STATUS` parses into variables,
-/// and a refusal with no `=` in it is a block of no fields - an empty
-/// status rather than an error.
-///
 /// The name goes out verbatim, as every value here does. The daemon splits
 /// it at the first space, so a name carrying one addresses whatever precedes
 /// it and pushes the remainder into the command, where it fails as a command
 /// rather than silently succeeding as the wrong one.
 #[derive(Debug, Clone, Copy)]
-pub struct OnInterface<'n, C> {
-    /// The interface to address, compared byte for byte against the ones the
-    /// daemon holds.
-    pub ifname: &'n str,
-    /// What to send it.
+pub struct Ifname<'n>(pub &'n str);
+
+impl Router for Ifname<'_> {
+    fn prefix(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("IFNAME={}", self.0))
+    }
+
+    fn refusals(&self) -> &'static [&'static str] {
+        &[REPLY_NO_IFNAME_MATCH]
+    }
+}
+
+/// A command with a router's prefix in front of it.
+///
+/// The prefix is not the whole of it. A router answers refusals of its own,
+/// and they have to be told from the wrapped command's reply *before* that
+/// command reads it: `STATUS` parses into variables, and a refusal with no
+/// `=` in it is a block of no fields - an empty status rather than an error.
+/// Every permissive parser here has that failure mode, so the check belongs
+/// at the router rather than in each of them.
+///
+/// The error also names the text that went out, prefix and all. A wrapped
+/// command knows only its own spelling, and which interface or link was
+/// addressed is the first thing a reader of the error wants.
+#[derive(Debug, Clone, Copy)]
+pub struct Routed<R, C> {
+    /// Where to send it.
+    pub router: R,
+    /// What to send.
     pub command: C,
 }
 
-impl<C: Command> Command for OnInterface<'_, C> {
+impl<R: Router, C: Command> Command for Routed<R, C> {
     type Output<'a> = C::Output<'a>;
 
     fn to_command(&self) -> Cow<'_, str> {
         Cow::Owned(format!(
-            "IFNAME={} {}",
-            self.ifname,
+            "{} {}",
+            self.router.prefix(),
             self.command.to_command()
         ))
     }
 
     fn parse<'a>(&self, reply: &'a str) -> Result<C::Output<'a>> {
         let text = reply.trim();
-        if text == REPLY_NO_IFNAME_MATCH {
+        if self.router.refusals().contains(&text) {
             return Err(Error::Refused {
                 command: self.to_command().into_owned(),
                 reply: text.to_owned(),

@@ -3,17 +3,8 @@
 mod support;
 
 use ctrl_iface::mesh::{self, Peer};
-use ctrl_iface::{Buf, Client, NetworkId};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use ctrl_iface::NetworkId;
+use support::{connect, replies, FakeSupplicant};
 
 #[test]
 fn an_interface_is_added_by_name_or_named_by_the_daemon() {

@@ -4,17 +4,8 @@
 
 mod support;
 
-use ctrl_iface::{Buf, Client, Params};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use ctrl_iface::Params;
+use support::{connect, replies, FakeSupplicant};
 
 #[test]
 fn vendor_elements_are_added_and_removed_by_frame_number() {

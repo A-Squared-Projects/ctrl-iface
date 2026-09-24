@@ -143,16 +143,28 @@ either.
   answer, 164 wpa_supplicant-only, 46 hostapd-only. (Method counts, not verb
   counts: some methods emit two verbs, some verbs have two methods.)
   `Client` expands the first two,
-  `Hostapd` and `Link` the first and third. Each driver passes its own
-  emitter, and the lifetime is passed *in* to dodge `macro_rules` hygiene.
+  `Hostapd` and `Link` the first and third. There are two emitters, not one
+  per type: `blocking_commands` serves every type that reaches a daemon by a
+  blocking `send` — both clients and all three routed handles — and
+  `asynchronous.rs` has the only one that differs, because `.await` cannot
+  be written into a body shared with a blocking caller. The lifetime is
+  passed *in* to dodge `macro_rules` hygiene.
 - `client.rs` / `asynchronous.rs` — the drivers. Typestate `Client` →
   `Attached`; `AttachError` carries the client back rather than losing it.
 - `hostapd.rs` — `Hostapd` wraps `Client`. `Link` routes through `LINKID`,
-  `hostapd::Interface` through `IFNAME=`; `client::Interface` is the same
-  prefix on the supplicant's global socket. A router classifies its own
-  refusal before the wrapped command parses it, and renames the error to
-  the text that went out — a permissive parser would read
-  `FAIL-NO-IFNAME-MATCH` as a block of no fields.
+  `hostapd::Interface` and `client::Interface` through `IFNAME=` on each
+  daemon's global socket. All three are `command::Routed<R, C>`: a `Router`
+  supplies the prefix and the refusals that are its own rather than the
+  dispatcher's, and `Routed` classifies those before the wrapped command
+  parses them, then renames the error to the text that went out. Without
+  that check a permissive parser reads `FAIL-NO-IFNAME-MATCH` as a block of
+  no fields — an empty status rather than an error.
+- `params.rs` — `Params` builds the `key=value` tail (and the bare tokens)
+  that most richer commands take, with `command`/`command_with` to join it
+  to a verb. Reach for it rather than hand-rolling `push_str`: it gets the
+  separators and the no-parameters case right, and the order it emits is
+  the order it is called in, which is what the parser-mandated orderings
+  need.
 - `event/views.rs` — one typed view per event whose payload is nothing but
   `key=value` pairs, 88 of them, declared through the `views!` macro. The
   field lists come from a sweep of every `wpa_msg*` site with the

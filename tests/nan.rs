@@ -9,17 +9,8 @@
 mod support;
 
 use ctrl_iface::nan::{self, Ndp, Pair, PairingCipher, PeerInfo, Publish, Subscribe};
-use ctrl_iface::{Buf, Client, NdpId, PublishId, SubscribeId};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use ctrl_iface::{NdpId, PublishId, SubscribeId};
+use support::{connect, replies, FakeSupplicant};
 
 #[test]
 fn a_publish_names_only_the_parameters_it_was_given() {

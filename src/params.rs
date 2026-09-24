@@ -40,19 +40,29 @@ impl Params {
 
     /// Add a bare token - a parameter that is its own value.
     ///
-    /// `auth` and `responder` in the NAN commands: the daemon compares the
-    /// whole token, so there is nothing to put on the right of an `=`.
-    pub fn flag(mut self, token: &str) -> Self {
+    /// `auth` and `responder` in the NAN commands, `persistent` and `join`
+    /// in the P2P ones, and the bare duration `P2P_FIND` takes before its
+    /// named parameters: the daemon compares the whole token, so there is
+    /// nothing to put on the right of an `=`.
+    pub fn flag(mut self, token: impl fmt::Display) -> Self {
         self.separate();
-        self.0.push_str(token);
+        let _ = fmt::Write::write_fmt(&mut self.0, format_args!("{token}"));
         self
     }
 
     /// Add a bare token only when `set` is true.
-    pub fn flag_if(self, token: &str, set: bool) -> Self {
+    pub fn flag_if(self, token: impl fmt::Display, set: bool) -> Self {
         match set {
             true => self.flag(token),
             false => self,
+        }
+    }
+
+    /// Add a bare token if there is one.
+    pub fn maybe_flag(self, token: Option<impl fmt::Display>) -> Self {
+        match token {
+            Some(token) => self.flag(token),
+            None => self,
         }
     }
 

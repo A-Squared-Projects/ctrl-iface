@@ -15,6 +15,37 @@
 //! The lifetime is passed in rather than named in the expansion, so the
 //! output type a command names (`Status<'b>`) and the buffer it borrows are
 //! the same lifetime by construction.
+//!
+//! There are two emitters, not one per type: [`blocking_commands`] serves
+//! every type that reaches a daemon by a blocking `send` - the two clients
+//! and the three routed handles - and [`crate::asynchronous`] has the only
+//! one that differs, because `.await` cannot be written into a body shared
+//! with a blocking caller.
+
+/// Emit a command list as inherent methods calling `self.send`.
+///
+/// Every blocking type that carries the command surface uses this: a
+/// client, or a handle that routes through one. What differs between them
+/// is which lists they expand, not how a method is written.
+macro_rules! blocking_commands {
+    ($lt:lifetime => $(
+        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
+    )*) => {
+        $(
+            $(#[$meta])*
+            // The macro emits one shape; a command whose output does not
+            // borrow the buffer simply does not use the lifetime
+            #[allow(clippy::needless_lifetimes)]
+            pub fn $name<$lt>(
+                &mut self,
+                $($arg: $ty,)*
+                buf: &$lt mut Buf,
+            ) -> Result<$out> {
+                self.send($ctor, buf)
+            }
+        )*
+    };
+}
 
 /// The commands both daemons answer.
 macro_rules! for_each_shared_command {

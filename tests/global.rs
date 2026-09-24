@@ -6,18 +6,7 @@
 
 mod support;
 
-use ctrl_iface::hostapd::Hostapd;
-use ctrl_iface::{Buf, Client};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use support::{connect, connect_hostapd, replies, FakeSupplicant};
 
 #[test]
 fn the_prefix_carries_a_command_to_one_interface() {
@@ -106,12 +95,7 @@ fn hostapd_routes_to_a_bss_by_the_same_prefix() {
         ]),
     )
     .unwrap();
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    let mut ap = Hostapd::from_client(client);
-    let mut buf = Buf::new();
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     let status = ap.interface("wlan0-1").status(&mut buf).unwrap();
     assert_eq!(status.vars().get("state"), Some("ENABLED"));

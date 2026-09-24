@@ -3,17 +3,8 @@
 mod support;
 
 use ctrl_iface::wnm::{self, Candidates, Mbo, Neighbor, Sleep, TransitionRequest};
-use ctrl_iface::{Buf, Client, Command};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use ctrl_iface::Command;
+use support::{connect, replies, FakeSupplicant};
 
 fn neighbor() -> Neighbor<'static> {
     Neighbor {

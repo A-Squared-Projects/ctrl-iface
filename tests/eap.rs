@@ -6,15 +6,7 @@ mod support;
 use ctrl_iface::eap::{self, Field, Request, Verdict};
 use ctrl_iface::{Buf, Client, Command, Event, NetworkId};
 use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use support::{connect, replies, FakeSupplicant};
 
 #[test]
 fn a_request_is_parsed_out_of_the_name_because_that_is_where_it_lives() {

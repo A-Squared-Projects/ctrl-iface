@@ -7,21 +7,13 @@ use ctrl_iface::{
     BssMask, Buf, Client, Error, Event, EventKind, Priority, ScanResult, Ssid, SsidTempDisabled,
 };
 use std::time::Duration;
-use support::{replies, silence, FakeSupplicant};
+use support::{connect, replies, silence, FakeSupplicant};
 
 /// The doxygen documentation's own sample, so the parser is tested against
 /// what the protocol's documentation says a reply looks like.
 const SCAN_RESULTS: &str = "bssid / frequency / signal level / flags / ssid\n\
 00:09:5b:95:e0:4e\t2412\t208\t[WPA2-PSK-CCMP][ESS]\tjkm private\n\
 02:55:24:33:77:a3\t2462\t187\t[WPA2-PSK-CCMP][ESS]\tCaf\\xc3\\xa9\n";
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
 
 #[test]
 fn ping_answers_pong() {

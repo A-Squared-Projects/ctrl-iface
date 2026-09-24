@@ -29,10 +29,10 @@
 
 use crate::client::{AttachError, Attached, Builder, Client};
 use crate::command::{
-    Command, GetCapability, GetInterfaces, GetMib, GetPmksa, GetStation, GetStatus, Ok_,
-    OnInterface, Ping, Pmksa, Raw, Reply, ReturnsText, SetVariable, Which, Words,
+    Command, GetCapability, GetInterfaces, GetMib, GetPmksa, GetStation, GetStatus, Ifname, Ok_,
+    Ping, Pmksa, Raw, Reply, ReturnsText, Routed, Router, SetVariable, Which, Words,
 };
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::pasn::Cache;
 use crate::reply::{DriverFlags, LogLevel, LogSettings, Station, Status, Vars};
 use crate::transport::{Buf, HOSTAPD_CTRL_DIR};
@@ -41,25 +41,6 @@ use core::fmt::Write as _;
 use std::borrow::Cow;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
-
-/// Emit a command list as methods on [`Hostapd`].
-macro_rules! sync_hostapd_commands {
-    ($lt:lifetime => $(
-        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
-    )*) => {
-        $(
-            $(#[$meta])*
-            #[allow(clippy::needless_lifetimes)]
-            pub fn $name<$lt>(
-                &mut self,
-                $($arg: $ty,)*
-                buf: &$lt mut Buf,
-            ) -> Result<$out> {
-                self.send($ctor, buf)
-            }
-        )*
-    };
-}
 
 /// A connection to a hostapd control socket.
 ///
@@ -137,8 +118,8 @@ impl Hostapd {
         self.client.station_walk()
     }
 
-    for_each_shared_command!(sync_hostapd_commands, 'b);
-    for_each_hostapd_command!(sync_hostapd_commands, 'b);
+    for_each_shared_command!(blocking_commands, 'b);
+    for_each_hostapd_command!(blocking_commands, 'b);
 }
 
 impl AsFd for Hostapd {
@@ -353,60 +334,15 @@ impl fmt::Display for LinkId {
     }
 }
 
-/// Emit a command list as methods on [`Link`], each prefixed with `LINKID`.
-macro_rules! link_commands {
-    ($lt:lifetime => $(
-        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
-    )*) => {
-        $(
-            $(#[$meta])*
-            #[allow(clippy::needless_lifetimes)]
-            pub fn $name<$lt>(
-                &mut self,
-                $($arg: $ty,)*
-                buf: &$lt mut Buf,
-            ) -> Result<$out> {
-                self.send($ctor, buf)
-            }
-        )*
-    };
-}
-
-/// A command routed to one link, with `LINKID <n>` in front of it.
-///
-/// The prefix is not the whole of it: the MLD socket answers two refusals of
-/// its own, and they have to be told from the wrapped command's reply before
-/// that command sees them. `STATUS` parses into variables and would read
-/// `NO LINKS ACTIVE` as a block with no fields - an empty status rather than
-/// an error - which is exactly the confusion the router's refusals would
-/// otherwise cause on every permissive parser here.
-#[derive(Debug, Clone)]
-struct Routed<C> {
-    id: LinkId,
-    command: C,
-}
-
-/// What the MLD socket answers instead of passing a command down.
-const ROUTER_REFUSALS: [&str; 2] = ["INVALID LINK ID", "NO LINKS ACTIVE"];
-
-impl<C: Command> Command for Routed<C> {
-    type Output<'a> = C::Output<'a>;
-
-    fn to_command(&self) -> Cow<'_, str> {
-        Cow::Owned(format!("LINKID {} {}", self.id, self.command.to_command()))
+impl Router for LinkId {
+    fn prefix(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("LINKID {self}"))
     }
 
-    fn parse<'a>(&self, reply: &'a str) -> Result<C::Output<'a>> {
-        let text = reply.trim();
-        if ROUTER_REFUSALS.contains(&text) {
-            return Err(Error::Refused {
-                command: self.to_command().into_owned(),
-                reply: text.to_owned(),
-            });
-        }
-        self.command
-            .parse(reply)
-            .map_err(|error| error.sent_as(&self.to_command()))
+    fn refusals(&self) -> &'static [&'static str] {
+        // Neither is `FAIL`, and the difference between a link that cannot
+        // exist and a device with none up yet is worth keeping
+        &["INVALID LINK ID", "NO LINKS ACTIVE"]
     }
 }
 
@@ -439,13 +375,13 @@ impl Link<'_> {
     /// Run one command against this link.
     ///
     /// `INVALID LINK ID` and `NO LINKS ACTIVE` come back as
-    /// [`Error::Refused`] carrying that text: neither
+    /// [`Error::Refused`](crate::Error::Refused) carrying that text: neither
     /// is `FAIL`, and the difference between a link that cannot exist and a
     /// device with none up yet is worth keeping.
     pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
         self.hostapd.send(
             Routed {
-                id: self.id,
+                router: self.id,
                 command,
             },
             buf,
@@ -457,8 +393,8 @@ impl Link<'_> {
         self.send(Raw(command), buf)
     }
 
-    for_each_shared_command!(link_commands, 'b);
-    for_each_hostapd_command!(link_commands, 'b);
+    for_each_shared_command!(blocking_commands, 'b);
+    for_each_hostapd_command!(blocking_commands, 'b);
 }
 
 /// One BSS addressed through hostapd's global control socket.
@@ -492,12 +428,12 @@ impl Interface<'_> {
 
     /// Run one command against this BSS.
     ///
-    /// A name the daemon does not hold comes back as [`Error::Refused`]
+    /// A name the daemon does not hold comes back as [`Error::Refused`](crate::Error::Refused)
     /// carrying `FAIL-NO-IFNAME-MATCH`, which is the router's own answer and
     /// not the BSS's: the command never ran.
     pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
-        let ifname = self.name;
-        self.hostapd.send(OnInterface { ifname, command }, buf)
+        let router = Ifname(self.name);
+        self.hostapd.send(Routed { router, command }, buf)
     }
 
     /// Send a command verbatim to this BSS and take its reply unread.
@@ -505,8 +441,8 @@ impl Interface<'_> {
         self.send(Raw(command), buf)
     }
 
-    for_each_shared_command!(link_commands, 'b);
-    for_each_hostapd_command!(link_commands, 'b);
+    for_each_shared_command!(blocking_commands, 'b);
+    for_each_hostapd_command!(blocking_commands, 'b);
 }
 
 impl Hostapd {

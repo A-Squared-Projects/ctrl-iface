@@ -3,8 +3,8 @@
 use crate::command::{
     AddNetwork, AddressCursor, BssCursor, Command, FreqRange, Frequencies, GetBss, GetCapability,
     GetInterfaces, GetMib, GetNetwork, GetP2pPeer, GetPmksa, GetScanResults, GetSignalPoll,
-    GetStation, GetStatus, ListNetworks, NetworkCursor, Networks, Ok_, OnInterface, Ping, Pmksa,
-    Raw, Reply, ScanResults, SetNetwork, SetVariable, Which, Words,
+    GetStation, GetStatus, Ifname, ListNetworks, NetworkCursor, Networks, Ok_, Ping, Pmksa, Raw,
+    Reply, Routed, ScanResults, SetNetwork, SetVariable, Which, Words,
 };
 use crate::error::{Error, Result};
 use crate::event::{is_event, Event, Priority};
@@ -305,30 +305,9 @@ impl AsFd for Client {
     }
 }
 
-/// Emit the command list as blocking methods.
-macro_rules! sync_commands {
-    ($lt:lifetime => $(
-        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
-    )*) => {
-        $(
-            $(#[$meta])*
-            // The macro emits one shape; a command whose output does not
-            // borrow the buffer simply does not use the lifetime
-            #[allow(clippy::needless_lifetimes)]
-            pub fn $name<$lt>(
-                &mut self,
-                $($arg: $ty,)*
-                buf: &$lt mut Buf,
-            ) -> Result<$out> {
-                self.send($ctor, buf)
-            }
-        )*
-    };
-}
-
 impl Client {
-    for_each_shared_command!(sync_commands, 'b);
-    for_each_supplicant_command!(sync_commands, 'b);
+    for_each_shared_command!(blocking_commands, 'b);
+    for_each_supplicant_command!(blocking_commands, 'b);
 }
 
 /// One interface addressed through wpa_supplicant's global control socket.
@@ -365,8 +344,8 @@ impl Interface<'_> {
     /// carrying `FAIL-NO-IFNAME-MATCH`, which is the router's own answer and
     /// not the interface's: the command never ran.
     pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
-        let ifname = self.name;
-        self.client.send(OnInterface { ifname, command }, buf)
+        let router = Ifname(self.name);
+        self.client.send(Routed { router, command }, buf)
     }
 
     /// Send a command verbatim to this interface and take its reply unread.
@@ -374,8 +353,8 @@ impl Interface<'_> {
         self.send(Raw(command), buf)
     }
 
-    for_each_shared_command!(sync_commands, 'b);
-    for_each_supplicant_command!(sync_commands, 'b);
+    for_each_shared_command!(blocking_commands, 'b);
+    for_each_supplicant_command!(blocking_commands, 'b);
 }
 
 impl Client {

@@ -4,18 +4,9 @@
 mod support;
 
 use ctrl_iface::ap::{Acl, AclAction, Eviction};
-use ctrl_iface::hostapd::{DeauthRequest, Hostapd, NeighborReport, RangeRequest, VendorCommand};
-use ctrl_iface::{Buf, Command};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Hostapd, Buf) {
-    let client = ctrl_iface::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (Hostapd::from_client(client), Buf::new())
-}
+use ctrl_iface::hostapd::{DeauthRequest, NeighborReport, RangeRequest, VendorCommand};
+use ctrl_iface::Command;
+use support::{connect_hostapd, replies, FakeSupplicant};
 
 #[test]
 fn the_shared_commands_are_on_both_clients() {
@@ -29,7 +20,7 @@ fn the_shared_commands_are_on_both_clients() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     assert!(ap.ping(&mut buf).unwrap());
     assert_eq!(
@@ -56,7 +47,7 @@ fn the_lifecycle_commands_are_bare_verbs() {
     ];
     let fake =
         FakeSupplicant::new("ap0", replies(verbs.iter().map(|v| (*v, "OK\n")).collect())).unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     ap.enable(&mut buf).unwrap();
     ap.reload(&mut buf).unwrap();
@@ -77,7 +68,7 @@ fn hostapd_spells_its_status_suffix_differently() {
         replies(vec![("STATUS-DRIVER", "capa.flags=0x0000000000020000\n")]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     // wpa_supplicant's suffix on the same verb is STATUS-VERBOSE, and
     // hostapd matches STATUS exactly so it has no verbose form
@@ -132,7 +123,7 @@ fn a_neighbour_is_removed_by_bssid_and_ssid_together() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     ap.set_neighbor(
         NeighborReport {
@@ -168,7 +159,7 @@ fn a_measurement_request_answers_the_token_to_match_the_report_against() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     let responders = ["02:00:00:00:03:00", "02:00:00:00:04:00"];
     assert_eq!(
@@ -231,7 +222,7 @@ fn a_hotspot_deauth_carries_an_optional_url() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     ap.hs20_deauth_req(
         DeauthRequest {
@@ -266,7 +257,7 @@ fn the_station_commands_reach_the_daemon_as_written() {
     ];
     let fake =
         FakeSupplicant::new("ap0", replies(verbs.iter().map(|v| (*v, "OK\n")).collect())).unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     ap.new_sta("02:00:00:00:02:00", &mut buf).unwrap();
     ap.poll_sta("02:00:00:00:02:00", &mut buf).unwrap();
@@ -297,7 +288,7 @@ fn the_station_walk_works_the_same_on_either_client() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     let mut seen = Vec::new();
     let mut walk = ap.station_walk();
@@ -320,7 +311,7 @@ fn the_global_commands_address_the_daemon_rather_than_a_bss() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     // There is no BSS yet to send this to, which is why it is global
     ap.add_bss("bss_config=phy0:/etc/hostapd/bss-2.conf", &mut buf)
@@ -355,7 +346,7 @@ fn a_link_id_prefixes_any_ordinary_command() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     // The MLD socket reads the prefix off and hands the rest to the
     // ordinary per-BSS dispatcher, so every command works against one link
@@ -393,7 +384,7 @@ fn the_mld_socket_names_its_own_refusals() {
         ]),
     )
     .unwrap();
-    let (mut ap, mut buf) = connect(&fake);
+    let (mut ap, mut buf) = connect_hostapd(&fake);
 
     // Neither is FAIL, and the difference between a link that cannot exist
     // and a device with none up yet is worth keeping

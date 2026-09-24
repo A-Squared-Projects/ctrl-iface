@@ -214,3 +214,33 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// The timeout every test connects with: long enough that a slow machine
+/// does not fail a test, short enough that a test meaning to time out does
+/// so quickly.
+pub const TIMEOUT: Duration = Duration::from_millis(500);
+
+/// A blocking client on a fake's socket, and a buffer to read into.
+pub fn connect(fake: &FakeSupplicant) -> (ctrl_iface::Client, ctrl_iface::Buf) {
+    let client = ctrl_iface::Client::builder()
+        .timeout(TIMEOUT)
+        .open_path(fake.path())
+        .expect("connect to the fake");
+    (client, ctrl_iface::Buf::new())
+}
+
+/// The same socket, with hostapd's vocabulary over it.
+pub fn connect_hostapd(fake: &FakeSupplicant) -> (ctrl_iface::Hostapd, ctrl_iface::Buf) {
+    let (client, buf) = connect(fake);
+    (ctrl_iface::Hostapd::from_client(client), buf)
+}
+
+/// The same socket, driven by tokio.
+#[cfg(feature = "async")]
+pub fn connect_async(fake: &FakeSupplicant) -> (ctrl_iface::AsyncClient, ctrl_iface::Buf) {
+    let client = ctrl_iface::Client::builder()
+        .timeout(TIMEOUT)
+        .open_path_async(fake.path())
+        .expect("connect to the fake");
+    (client, ctrl_iface::Buf::new())
+}

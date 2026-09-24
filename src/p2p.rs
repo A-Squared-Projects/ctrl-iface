@@ -8,6 +8,7 @@
 use crate::command::{classify, read_text, Command, FreqRange, Ok_, ReturnsId, ReturnsText};
 use crate::error::Result;
 use crate::id::{DeviceIdentityId, NetworkId};
+use crate::params::Params;
 use core::fmt;
 use core::fmt::Write as _;
 use core::num::NonZeroU16;
@@ -159,14 +160,14 @@ impl Command for Find {
     type Output<'a> = ();
 
     fn to_command(&self) -> Cow<'_, str> {
-        let mut text = String::from("P2P_FIND");
-        if let Some(duration) = self.duration {
-            text.push_str(&format!(" {duration}"));
-        }
-        if let Some(find_type) = self.find_type {
-            text.push_str(&format!(" type={}", find_type.as_str()));
-        }
-        Cow::Owned(text)
+        // The duration is positional and comes before the named
+        // parameters, which is why it is a bare token rather than a pair
+        Cow::Owned(
+            Params::new()
+                .maybe_flag(self.duration)
+                .maybe("type", self.find_type.map(|kind| kind.as_str()))
+                .command("P2P_FIND"),
+        )
     }
 
     fn parse(&self, reply: &str) -> Result<()> {
@@ -238,22 +239,16 @@ impl Command for Connect<'_> {
     type Output<'a> = &'a str;
 
     fn to_command(&self) -> Cow<'_, str> {
-        let mut text = format!("P2P_CONNECT {} {}", self.peer, self.method);
-        if let Some(role) = self.pin_role {
-            text.push(' ');
-            text.push_str(role.as_str());
-        }
-        if self.persistent {
-            text.push_str(" persistent");
-        }
-        if let Some(role) = self.role {
-            text.push(' ');
-            text.push_str(role.as_str());
-        }
-        if let Some(intent) = self.go_intent {
-            text.push_str(&format!(" go_intent={intent}"));
-        }
-        Cow::Owned(text)
+        // The daemon reads the words in this order and no other
+        Cow::Owned(
+            Params::new()
+                .flag(self.method)
+                .maybe_flag(self.pin_role.map(|role| role.as_str()))
+                .flag_if("persistent", self.persistent)
+                .maybe_flag(self.role.map(|role| role.as_str()))
+                .maybe("go_intent", self.go_intent)
+                .command_with("P2P_CONNECT", self.peer),
+        )
     }
 
     fn parse<'a>(&self, reply: &'a str) -> Result<&'a str> {
@@ -276,14 +271,12 @@ impl Command for GroupAdd {
     type Output<'a> = ();
 
     fn to_command(&self) -> Cow<'_, str> {
-        let mut text = String::from("P2P_GROUP_ADD");
-        if let Some(id) = self.persistent {
-            text.push_str(&format!(" persistent={id}"));
-        }
-        if let Some(frequency) = self.frequency {
-            text.push_str(&format!(" freq={frequency}"));
-        }
-        Cow::Owned(text)
+        Cow::Owned(
+            Params::new()
+                .maybe("persistent", self.persistent)
+                .maybe("freq", self.frequency)
+                .command("P2P_GROUP_ADD"),
+        )
     }
 
     fn parse(&self, reply: &str) -> Result<()> {
@@ -306,17 +299,13 @@ impl Command for Invite<'_> {
     type Output<'a> = ();
 
     fn to_command(&self) -> Cow<'_, str> {
-        let mut text = String::from("P2P_INVITE");
-        if let Some(group) = self.group {
-            text.push_str(&format!(" group={group}"));
-        }
-        if let Some(peer) = self.peer {
-            text.push_str(&format!(" peer={peer}"));
-        }
-        if let Some(id) = self.persistent {
-            text.push_str(&format!(" persistent={id}"));
-        }
-        Cow::Owned(text)
+        Cow::Owned(
+            Params::new()
+                .maybe("group", self.group)
+                .maybe("peer", self.peer)
+                .maybe("persistent", self.persistent)
+                .command("P2P_INVITE"),
+        )
     }
 
     fn parse(&self, reply: &str) -> Result<()> {

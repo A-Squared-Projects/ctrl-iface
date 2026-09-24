@@ -10,17 +10,8 @@ use ctrl_iface::p2p::{
     Method, PeerAddress, PinRole, Presence, PresenceRequest, Role, ServDiscReq, ServDiscResp,
     Service, ServiceKey, Setting,
 };
-use ctrl_iface::{Buf, Client, DeviceIdentityId, FreqRange, NetworkId};
-use std::time::Duration;
-use support::{replies, FakeSupplicant};
-
-fn connect(fake: &FakeSupplicant) -> (Client, Buf) {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(500))
-        .open_path(fake.path())
-        .expect("connect to the fake");
-    (client, Buf::new())
-}
+use ctrl_iface::{DeviceIdentityId, FreqRange, NetworkId};
+use support::{connect, replies, FakeSupplicant};
 
 #[test]
 fn a_go_intent_outside_the_documented_range_is_refused() {
