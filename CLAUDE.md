@@ -103,6 +103,28 @@ and does not do what the caller meant:
 State these in the doc comment and assert them in a test. The test is the
 only thing standing between a wrong guess and a bare `FAIL` on a device.
 
+## What the daemons do to an event payload
+
+- **Both quote characters appear.** `ssid="..."` in the supplicant's network
+  events, `subject='...'` in the EAP ones. A quote opens a span only where a
+  value begins, so an apostrophe inside a value is content.
+- **A field can be a bare word.** `CTRL-EVENT-ASSOC-REJECT ... timeout` and
+  `NAN-DISCOVERY-RESULT ... proxied` have no `=`, so iterating the pairs
+  cannot see them — `Variables::has` is the whole-token check.
+- **A numeric field is sometimes a word.** `status_code=timedout`,
+  `status=N/A`. The typed accessor answers `None` and the raw value is still
+  there.
+- **Some values carry a trailing comma.** `akmp=%s,` in `NAN-PAIRING-STATUS`,
+  `locally_generated=%d,` in `NAN-NDP-DISCONNECTED`. The numeric accessors
+  strip it.
+- **A name can be written in several forms.** `DPP-CONF-SENT` spells its
+  status `conf_status` or `conf_resp_status` depending on the caller; the
+  `DFS-*` events have a real payload and a prose form under one name.
+- **Three declared names are never emitted** (`RX-HS20-ICON`,
+  `RX-HS20-ANQP-ICON`, `WPS-AP-PIN-ENABLED`) and one emitted name was never
+  declared (`EAPOL-4WAY-HS-COMPLETED`). The header is not the list of what
+  arrives.
+
 ## Architecture
 
 Sans-io: a pure codec with thin drivers. Proven twice — adding the tokio
@@ -131,6 +153,14 @@ either.
   refusal before the wrapped command parses it, and renames the error to
   the text that went out — a permissive parser would read
   `FAIL-NO-IFNAME-MATCH` as a block of no fields.
+- `event/views.rs` — one typed view per event whose payload is nothing but
+  `key=value` pairs, 88 of them, declared through the `views!` macro. The
+  field lists come from a sweep of every `wpa_msg*` site with the
+  `wpa_ctrl.h` macros resolved: an event's format string usually *begins*
+  with one, so reading the literals alone finds nothing, and the name is
+  sometimes an argument (`cond ? EVENT_A : EVENT_B`) rather than the
+  format's head. Events with a positional, prose or keyword-led payload
+  have no view.
 - Per-subject modules (`p2p`, `nan`, `wps`, `dpp`, `qos`, …) hold the big
   parameter sets as builders and free functions sent with `send()`.
 

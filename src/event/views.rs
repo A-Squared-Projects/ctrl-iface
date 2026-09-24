@@ -1,0 +1,1198 @@
+//! Typed views over the events whose payload is `key=value` pairs.
+//!
+//! A view is a newtype over [`Variables`] and nothing else, so reading one
+//! costs what reading the payload costs: no allocation, no eager parse, and
+//! every field still borrows the caller's buffer. Every accessor answers
+//! `Option`, because a field the daemon left out and a field this crate has
+//! never heard of look the same on the wire and neither is an error.
+//!
+//! The field lists come from a sweep of every `wpa_msg*` emission site in
+//! hostap `2_12-bp-510-g24c033de`, with the `wpa_ctrl.h` macros resolved -
+//! the format string of an event usually *begins* with one, so reading the
+//! literals alone finds nothing. Where one name is written in several forms,
+//! the view carries the union of their fields and each accessor answers
+//! `None` for the forms that omit it.
+//!
+//! Events whose payload is positional, prose, or a keyword-led choice of
+//! shapes have no view here: [`Event::params`](crate::event::Event::params)
+//! is the honest answer for those.
+
+use crate::error::ParseError;
+use crate::event::{Variables, View};
+use crate::ssid::Ssid;
+
+/// One accessor, in the spelling its kind calls for.
+macro_rules! view_field {
+    ($(#[$meta:meta])* $name:ident, text, $key:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Option<&'a str> {
+            self.0.get($key)
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, num($ty:ty), $key:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Option<$ty> {
+            self.0.get($key).and_then(|value| value.trim_end_matches(',').parse().ok())
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, hex($ty:ty), $key:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Option<$ty> {
+            let value = self.0.get($key)?;
+            let digits = value.trim_end_matches(',');
+            let digits = digits.strip_prefix("0x").unwrap_or(digits);
+            <$ty>::from_str_radix(digits, 16).ok()
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, ssid, $key:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Result<Option<Ssid>, ParseError> {
+            self.0
+                .get($key)
+                .map(|value| {
+                    Ssid::from_printf(value).map_err(|source| ParseError::Ssid {
+                        key: $key.to_owned(),
+                        source,
+                    })
+                })
+                .transpose()
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, set, $key:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> bool {
+            self.0.get($key) == Some("1")
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, flag, $key:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> bool {
+            self.0.has($key)
+        }
+    };
+}
+
+/// Emit a view per event: the newtype, its [`View`] impl, and its accessors.
+macro_rules! views {
+    ($(
+        $(#[$meta:meta])*
+        $type:ident($wire:literal) {
+            $(
+                $(#[$field:meta])*
+                $name:ident: $kind:ident $(($ty:ty))? = $key:literal,
+            )*
+        }
+    )*) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Copy)]
+            pub struct $type<'a>(Variables<'a>);
+
+            impl<'a> View<'a> for $type<'a> {
+                const NAME: &'static str = $wire;
+
+                fn from_variables(variables: Variables<'a>) -> Self {
+                    $type(variables)
+                }
+            }
+
+            impl<'a> $type<'a> {
+                /// The payload as it arrived, for a field this view has no
+                /// accessor for - a daemon newer than this crate, or one of
+                /// the forms where a numeric field is written as a word.
+                pub fn variables(&self) -> Variables<'a> {
+                    self.0
+                }
+
+                $(
+                    view_field!($(#[$field])* $name, $kind $(($ty))?, $key);
+                )*
+            }
+        )*
+    };
+}
+
+views! {
+    /// `ACS-COMPLETED`: automatic channel selection picked one.
+    AcsCompleted("ACS-COMPLETED") {
+        /// The frequency chosen, in MHz.
+        freq: num(u32) = "freq",
+        /// The channel chosen.
+        channel: num(u32) = "channel",
+    }
+
+    /// `ANQP-QUERY-DONE`: an ANQP query finished, well or badly.
+    AnqpQueryDone("ANQP-QUERY-DONE") {
+        /// The AP that was asked.
+        addr: text = "addr",
+        /// `SUCCESS`, or the reason it was not.
+        result: text = "result",
+    }
+
+    /// `AP-CSA-FINISHED`: the channel switch announced earlier has happened.
+    ApCsaFinished("AP-CSA-FINISHED") {
+        /// The frequency now in use, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether the new channel is a DFS one.
+        dfs: set = "dfs",
+    }
+
+    /// `AP-MGMT-FRAME-RECEIVED`: a management frame, as a hexdump.
+    ApMgmtFrameReceived("AP-MGMT-FRAME-RECEIVED") {
+        /// The frame, hex-encoded.
+        buf: text = "buf",
+    }
+
+    /// `CTRL-EVENT-ASSOC-REJECT`: the AP refused the association.
+    ///
+    /// `status_code` is the 802.11 status, and `0` where the association
+    /// timed out rather than being answered - which is what
+    /// [`AssocReject::timed_out`] distinguishes. It arrives as a bare word,
+    /// not a pair, so only a whole-token check sees it.
+    AssocReject("CTRL-EVENT-ASSOC-REJECT") {
+        /// The AP that refused, absent where none was reached.
+        bssid: text = "bssid",
+        /// The 802.11 status code.
+        status_code: num(u16) = "status_code",
+        /// True where no answer came at all.
+        timed_out: flag = "timeout",
+        /// A driver-specific reason, where the driver gave one.
+        qca_driver_reason: text = "qca_driver_reason",
+    }
+
+    /// `CTRL-EVENT-AVOID-FREQ`: the driver asked for frequencies to be left
+    /// alone.
+    AvoidFreq("CTRL-EVENT-AVOID-FREQ") {
+        /// Ranges in the `start-end,start-end` spelling `SET` takes back.
+        ranges: text = "ranges",
+    }
+
+    /// `CTRL-EVENT-DO-ROAM`: the daemon has decided to roam.
+    ///
+    /// The `cur_` fields describe the association being left and the `sel_`
+    /// fields the one being taken. `CTRL-EVENT-SKIP-ROAM` carries the same
+    /// fields for the decision not to move - the two are written by one
+    /// call, chosen by a ternary.
+    DoRoam("CTRL-EVENT-DO-ROAM") {
+        /// The current AP.
+        cur_bssid: text = "cur_bssid",
+        /// Its frequency, in MHz.
+        cur_freq: num(u32) = "cur_freq",
+        /// Its signal level, in dBm.
+        cur_level: num(i32) = "cur_level",
+        /// Its estimated throughput.
+        cur_est: num(i32) = "cur_est",
+        /// The candidate AP.
+        sel_bssid: text = "sel_bssid",
+        /// Its frequency, in MHz.
+        sel_freq: num(u32) = "sel_freq",
+        /// Its signal level, in dBm.
+        sel_level: num(i32) = "sel_level",
+        /// Its estimated throughput.
+        sel_est: num(i32) = "sel_est",
+    }
+
+    /// `CTRL-EVENT-SKIP-ROAM`: the daemon considered roaming and stayed.
+    ///
+    /// The same fields as [`DoRoam`], for the other branch of the same
+    /// decision.
+    SkipRoam("CTRL-EVENT-SKIP-ROAM") {
+        /// The current AP.
+        cur_bssid: text = "cur_bssid",
+        /// Its frequency, in MHz.
+        cur_freq: num(u32) = "cur_freq",
+        /// Its signal level, in dBm.
+        cur_level: num(i32) = "cur_level",
+        /// Its estimated throughput.
+        cur_est: num(i32) = "cur_est",
+        /// The candidate that was not taken.
+        sel_bssid: text = "sel_bssid",
+        /// Its frequency, in MHz.
+        sel_freq: num(u32) = "sel_freq",
+        /// Its signal level, in dBm.
+        sel_level: num(i32) = "sel_level",
+        /// Its estimated throughput.
+        sel_est: num(i32) = "sel_est",
+    }
+
+    /// `CTRL-EVENT-EAP-PEER-CERT`: one certificate of the server's chain.
+    ///
+    /// Emitted once per certificate as the chain is validated, deepest
+    /// last. `subject` is single-quoted on the wire and can carry spaces.
+    EapPeerCert("CTRL-EVENT-EAP-PEER-CERT") {
+        /// How far up the chain, 0 being the server's own certificate.
+        depth: num(u32) = "depth",
+        /// The subject name, quotes stripped.
+        subject: text = "subject",
+        /// The certificate itself, hex-encoded, where the configuration
+        /// asked for it.
+        cert: text = "cert",
+        /// A hash of the certificate, where one was computed.
+        hash: text = "hash",
+        /// The Trust Override Domain policy the certificate carries, `1` or
+        /// `2`, absent where it carries none.
+        tod: num(u8) = "tod",
+    }
+
+    /// `CTRL-EVENT-EAP-STATUS`: where the EAP exchange has got to.
+    EapStatus("CTRL-EVENT-EAP-STATUS") {
+        /// The phase, as the daemon names it.
+        status: text = "status",
+        /// What it was doing, where it said.
+        parameter: text = "parameter",
+    }
+
+    /// `CTRL-EVENT-EAP-TLS-CERT-ERROR`: a certificate in the chain was
+    /// rejected.
+    EapTlsCertError("CTRL-EVENT-EAP-TLS-CERT-ERROR") {
+        /// The TLS alert or library reason code.
+        reason: num(i32) = "reason",
+        /// How far up the chain the bad certificate was.
+        depth: num(u32) = "depth",
+        /// Its subject name.
+        subject: text = "subject",
+        /// What was wrong with it, in the library's words.
+        err: text = "err",
+    }
+
+    /// `CTRL-EVENT-FREQ-CONFLICT`: a network was disabled for wanting a
+    /// frequency another interface already holds.
+    FreqConflict("CTRL-EVENT-FREQ-CONFLICT") {
+        /// The network that lost.
+        id: num(u32) = "id",
+    }
+
+    /// `CTRL-EVENT-LINK-CHANNEL-SWITCH`: one link of a multi-link
+    /// association moved.
+    LinkChannelSwitch("CTRL-EVENT-LINK-CHANNEL-SWITCH") {
+        /// The frequency now in use, in MHz.
+        freq: num(u32) = "freq",
+        /// Which link moved.
+        link_id: num(u8) = "link_id",
+        /// Whether HT is on.
+        ht_enabled: set = "ht_enabled",
+        /// The secondary channel offset.
+        ch_offset: num(i32) = "ch_offset",
+        /// The channel width, as the daemon spells it.
+        ch_width: text = "ch_width",
+        /// The first centre frequency, in MHz.
+        cf1: num(u32) = "cf1",
+        /// The second centre frequency, for the widths that have one.
+        cf2: num(u32) = "cf2",
+    }
+
+    /// `CTRL-EVENT-LINK-RECONFIG`: the set of usable links changed.
+    LinkReconfig("CTRL-EVENT-LINK-RECONFIG") {
+        /// A bitmap of the links still up, written in hex.
+        valid_links: hex(u16) = "valid_links",
+    }
+
+    /// `CTRL-EVENT-LINK-STA-ADDED`: a link was added to the association.
+    LinkStaAdded("CTRL-EVENT-LINK-STA-ADDED") {
+        /// The link's own address.
+        sta: text = "sta",
+        /// Which link.
+        link_id: num(u8) = "link_id",
+    }
+
+    /// `CTRL-EVENT-LINK-STA-REMOVED`: a link left the association.
+    LinkStaRemoved("CTRL-EVENT-LINK-STA-REMOVED") {
+        /// The link's own address.
+        sta: text = "sta",
+        /// Which link.
+        link_id: num(u8) = "link_id",
+    }
+
+    /// `CTRL-EVENT-REGDOM-CHANGE`: the regulatory domain moved.
+    RegdomChange("CTRL-EVENT-REGDOM-CHANGE") {
+        /// What prompted it - `CORE`, `USER`, `DRIVER`, `COUNTRY_IE`.
+        init: text = "init",
+        /// The scope of the change - `WORLD`, `COUNTRY`, `CUSTOM`,
+        /// `INTERSECTION`.
+        type_: text = "type",
+        /// The two-letter country, where the change named one.
+        alpha2: text = "alpha2",
+    }
+
+    /// `CTRL-EVENT-SCAN-FAILED`: the scan request was refused.
+    ScanFailed("CTRL-EVENT-SCAN-FAILED") {
+        /// The driver's error, negative.
+        ret: num(i32) = "ret",
+        /// True where the daemon means to try again by itself.
+        retry: set = "retry",
+    }
+
+    /// `CTRL-EVENT-SCS-RESULT`: the AP answered a stream classification
+    /// request.
+    ///
+    /// `status_code` is a number where the AP answered and a word -
+    /// `timedout`, `response_not_received` - where it did not, so the typed
+    /// accessor answers `None` for those and
+    /// [`ScsResult::variables`] has the text.
+    ScsResult("CTRL-EVENT-SCS-RESULT") {
+        /// The AP that answered.
+        bssid: text = "bssid",
+        /// Which request, as `SCS` numbered it.
+        scsid: num(u32) = "SCSID",
+        /// The 802.11 status, where one came back.
+        status_code: num(u16) = "status_code",
+    }
+
+    /// `CTRL-EVENT-SIGNAL-CHANGE`: the signal crossed a threshold set by
+    /// `SIGNAL_MONITOR`.
+    SignalChange("CTRL-EVENT-SIGNAL-CHANGE") {
+        /// Whether the signal is now above the threshold or below it.
+        above: set = "above",
+        /// The current level, in dBm.
+        signal: num(i32) = "signal",
+        /// The current noise floor, in dBm.
+        noise: num(i32) = "noise",
+        /// The current transmit rate.
+        txrate: num(u64) = "txrate",
+    }
+
+    /// `CTRL-EVENT-SSID-REENABLED`: a network the daemon had given up on is
+    /// back in the running.
+    SsidReenabled("CTRL-EVENT-SSID-REENABLED") {
+        /// The network id, as `LIST_NETWORKS` spells it.
+        id: num(u32) = "id",
+        /// The name as the octet string it is, printf-escaping undone.
+        ssid: ssid = "ssid",
+    }
+
+    /// `CTRL-EVENT-STATE-CHANGE`: the supplicant state machine moved.
+    StateChange("CTRL-EVENT-STATE-CHANGE") {
+        /// The network being worked on, `-1` where there is none.
+        id: num(i32) = "id",
+        /// The new state, as `wpa_states` numbers it.
+        state: num(u8) = "state",
+        /// The AP, where one is selected.
+        bssid: text = "BSSID",
+        /// The network name. Written without quotes here, unlike the events
+        /// that spell it `ssid=`.
+        ssid: text = "SSID",
+    }
+
+    /// `CTRL-EVENT-SUBNET-STATUS-UPDATE`: whether the subnet survived a
+    /// roam.
+    SubnetStatusUpdate("CTRL-EVENT-SUBNET-STATUS-UPDATE") {
+        /// 0 unknown, 1 unchanged, 2 changed.
+        status: num(u8) = "status",
+    }
+
+    /// `DFS-NEW-CHANNEL`: radar handling picked a new channel.
+    DfsNewChannel("DFS-NEW-CHANNEL") {
+        /// The frequency chosen, in MHz.
+        freq: num(u32) = "freq",
+        /// The channel chosen.
+        chan: num(u32) = "chan",
+        /// The secondary channel, 0 where there is none.
+        sec_chan: num(i32) = "sec_chan",
+    }
+}
+
+views! {
+    /// `DPP-AUTH-DIRECTION`: whether the authentication was mutual.
+    DppAuthDirection("DPP-AUTH-DIRECTION") {
+        /// True where both sides authenticated each other.
+        mutual: set = "mutual",
+    }
+
+    /// `DPP-AUTH-SUCCESS`: the DPP authentication exchange completed.
+    DppAuthSuccess("DPP-AUTH-SUCCESS") {
+        /// True where this side started it.
+        init: set = "init",
+        /// A hash of the public key, where one was carried.
+        pkhash: text = "pkhash",
+        /// This side's bootstrapping id.
+        own: num(u32) = "own",
+        /// The peer's bootstrapping id.
+        peer: num(u32) = "peer",
+    }
+
+    /// `DPP-CHIRP-RX`: a presence announcement arrived.
+    DppChirpRx("DPP-CHIRP-RX") {
+        /// The bootstrapping id the hash matched, where one did.
+        id: num(u32) = "id",
+        /// Who sent it.
+        src: text = "src",
+        /// Where it was heard, in MHz.
+        freq: num(u32) = "freq",
+        /// The bootstrapping key hash it carried.
+        hash: text = "hash",
+    }
+
+    /// `DPP-CONF-NEEDED`: an enrollee is asking to be configured.
+    DppConfNeeded("DPP-CONF-NEEDED") {
+        /// The peer's bootstrapping id.
+        peer: num(u32) = "peer",
+        /// Who asked, where the exchange knew.
+        src: text = "src",
+        /// The role asked for - `sta` or `ap`.
+        net_role: text = "net_role",
+        /// The name the enrollee gave for itself.
+        name: text = "name",
+        /// The operating classes it supports.
+        opclass: text = "opclass",
+        /// Its MUD URL, where it gave one.
+        mud_url: text = "mud_url",
+    }
+
+    /// `DPP-CONF-SENT`: a configuration object went to the enrollee.
+    ///
+    /// The status is written under two spellings by different callers, so
+    /// both accessors exist and one of them answers.
+    DppConfSent("DPP-CONF-SENT") {
+        /// The status carried in the configuration response.
+        conf_resp_status: num(i32) = "conf_resp_status",
+        /// The same status, as the other writer spells it.
+        conf_status: num(i32) = "conf_status",
+        /// True where the configurator will wait for the enrollee to report
+        /// whether it connected.
+        wait_conn_status: set = "wait_conn_status",
+    }
+
+    /// `DPP-CSR`: the enrollee sent a certificate signing request.
+    DppCsr("DPP-CSR") {
+        /// The peer's bootstrapping id.
+        peer: num(u32) = "peer",
+        /// The request itself, base64.
+        csr: text = "csr",
+    }
+
+    /// `DPP-INTRO`: a network introduction exchange, successful or not.
+    ///
+    /// Either `status` or `fail` is present, never both: a protocol status
+    /// where the peer answered, a word where the exchange could not get
+    /// that far.
+    DppIntro("DPP-INTRO") {
+        /// The peer.
+        peer: text = "peer",
+        /// The DPP status, where the exchange produced one.
+        status: num(u32) = "status",
+        /// Why it did not, in the daemon's words - `missing_connector`,
+        /// `transaction_id_mismatch` and the rest.
+        fail: text = "fail",
+        /// The protocol version, where it was carried.
+        version: num(u32) = "version",
+    }
+
+    /// `DPP-NOT-COMPATIBLE`: the two sides' roles do not fit.
+    DppNotCompatible("DPP-NOT-COMPATIBLE") {
+        /// The initiator's capabilities, hex.
+        initiator_capabilities: hex(u8) = "i-capab",
+        /// The responder's capabilities, hex.
+        responder_capabilities: hex(u8) = "r-capab",
+    }
+
+    /// `DPP-PKEX-T-LIMIT`: too many failed PKEX attempts; the code is burnt.
+    DppPkexTLimit("DPP-PKEX-T-LIMIT") {
+        /// The bootstrapping id, always 0 as written.
+        id: num(u32) = "id",
+    }
+
+    /// `DPP-RX`: a DPP frame arrived.
+    DppRx("DPP-RX") {
+        /// Who sent it.
+        src: text = "src",
+        /// Where it was heard, in MHz.
+        freq: num(u32) = "freq",
+        /// The DPP frame type.
+        type_: num(u32) = "type",
+        /// Why it was dropped, where it was.
+        ignore: text = "ignore",
+    }
+
+    /// `DPP-TX`: a DPP frame went out.
+    DppTx("DPP-TX") {
+        /// Who it went to.
+        dst: text = "dst",
+        /// On what frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// The DPP frame type.
+        type_: num(u32) = "type",
+        /// The send status, where the driver reported one here.
+        status: num(i32) = "status",
+    }
+
+    /// `DPP-TX-STATUS`: what became of a frame sent earlier.
+    DppTxStatus("DPP-TX-STATUS") {
+        /// Who it was for.
+        dst: text = "dst",
+        /// On what frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether it was acknowledged - `SUCCESS` or `failed`.
+        result: text = "result",
+    }
+
+    /// `FILS-HLP-RX`: a higher-layer packet rode in on a FILS association.
+    FilsHlpRx("FILS-HLP-RX") {
+        /// The destination in the encapsulated frame.
+        dst: text = "dst",
+        /// Its source.
+        src: text = "src",
+        /// The frame, hex-encoded.
+        frame: text = "frame",
+    }
+
+    /// `GAS-QUERY-START`: a GAS query went out.
+    GasQueryStart("GAS-QUERY-START") {
+        /// The AP being asked.
+        addr: text = "addr",
+        /// The token that ties the answer to this question.
+        dialog_token: num(u32) = "dialog_token",
+        /// The frequency it went out on, in MHz.
+        freq: num(u32) = "freq",
+    }
+
+    /// `GAS-QUERY-DONE`: a GAS query finished.
+    GasQueryDone("GAS-QUERY-DONE") {
+        /// The AP that was asked.
+        addr: text = "addr",
+        /// The token from the matching `GAS-QUERY-START`.
+        dialog_token: num(u32) = "dialog_token",
+        /// The frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// The GAS status code.
+        status_code: num(u16) = "status_code",
+        /// `SUCCESS`, or why not.
+        result: text = "result",
+    }
+
+    /// `GAS-RESPONSE-INFO`: a GAS response arrived and is ready to fetch.
+    GasResponseInfo("GAS-RESPONSE-INFO") {
+        /// Who answered.
+        addr: text = "addr",
+        /// The token from the matching query.
+        dialog_token: num(i32) = "dialog_token",
+        /// The GAS status code.
+        status_code: num(i32) = "status_code",
+        /// How many bytes the response holds.
+        resp_len: num(i32) = "resp_len",
+    }
+
+    /// `MBO-CELL-PREFERENCE`: the AP said what it thinks of cellular.
+    MboCellPreference("MBO-CELL-PREFERENCE") {
+        /// 0 to avoid cellular, 1 no preference, 255 to prefer it.
+        preference: num(u8) = "preference",
+    }
+
+    /// `MBO-TRANSITION-REASON`: why the AP wants the station to move.
+    MboTransitionReason("MBO-TRANSITION-REASON") {
+        /// The MBO transition reason code.
+        reason: num(u8) = "reason",
+    }
+
+    /// `MESH-SAE-AUTH-BLOCKED`: a mesh peer is locked out after failing SAE.
+    MeshSaeAuthBlocked("MESH-SAE-AUTH-BLOCKED") {
+        /// The peer.
+        addr: text = "addr",
+        /// For how long, in seconds.
+        duration: num(u32) = "duration",
+    }
+
+    /// `MESH-SAE-AUTH-FAILURE`: SAE with a mesh peer failed.
+    MeshSaeAuthFailure("MESH-SAE-AUTH-FAILURE") {
+        /// The peer.
+        addr: text = "addr",
+    }
+
+    /// `OCV-FAILURE`: operating channel validation rejected a frame.
+    OcvFailure("OCV-FAILURE") {
+        /// Who sent it.
+        addr: text = "addr",
+        /// Which frame, as the daemon names it - `eapol-key-m2`,
+        /// `ft-assoc`, `saquery-req` and the rest.
+        frame: text = "frame",
+        /// What was wrong with the channel information.
+        error: text = "error",
+    }
+
+    /// `RRM-NEIGHBOR-REP-RECEIVED`: one row of a neighbour report.
+    RrmNeighborRepReceived("RRM-NEIGHBOR-REP-RECEIVED") {
+        /// The neighbour.
+        bssid: text = "bssid",
+        /// The BSSID information field, hex.
+        info: hex(u32) = "info",
+        /// Its operating class.
+        op_class: num(u8) = "op_class",
+        /// Its channel.
+        chan: num(u8) = "chan",
+        /// Its PHY type.
+        phy_type: num(u8) = "phy_type",
+        /// Location configuration information, where the report carried it.
+        lci: text = "lci",
+        /// Civic location, where the report carried it.
+        civic: text = "civic",
+    }
+
+    /// `TSPEC-ADDED`: a traffic stream was admitted.
+    TspecAdded("TSPEC-ADDED") {
+        /// The traffic stream id.
+        tsid: num(u8) = "tsid",
+        /// The station it belongs to.
+        addr: text = "addr",
+        /// The medium time granted.
+        admitted_time: num(u32) = "admitted_time",
+    }
+
+    /// `TSPEC-REMOVED`: a traffic stream was torn down.
+    TspecRemoved("TSPEC-REMOVED") {
+        /// The traffic stream id.
+        tsid: num(u8) = "tsid",
+        /// The station it belonged to.
+        addr: text = "addr",
+    }
+
+    /// `TSPEC-REQ-FAILED`: a traffic stream request was refused.
+    TspecReqFailed("TSPEC-REQ-FAILED") {
+        /// The traffic stream id that was asked for.
+        tsid: num(u8) = "tsid",
+    }
+
+    /// `WDS-STA-INTERFACE-ADDED`: a 4-address station got its own interface.
+    WdsStaInterfaceAdded("WDS-STA-INTERFACE-ADDED") {
+        /// The interface created for it.
+        ifname: text = "ifname",
+        /// The station.
+        sta_addr: text = "sta_addr",
+    }
+
+    /// `WDS-STA-INTERFACE-REMOVED`: that interface has gone.
+    WdsStaInterfaceRemoved("WDS-STA-INTERFACE-REMOVED") {
+        /// The interface removed.
+        ifname: text = "ifname",
+        /// The station it belonged to.
+        sta_addr: text = "sta_addr",
+    }
+
+    /// `WPS-ER-AP-SET-SEL-REG`: an external registrar changed its selected
+    /// registrar state on an AP.
+    WpsErApSetSelReg("WPS-ER-AP-SET-SEL-REG") {
+        /// The AP's UUID.
+        uuid: text = "uuid",
+        /// `START`, `DONE` or `FAILED`.
+        state: text = "state",
+        /// Whether a registrar is selected.
+        sel_reg: set = "sel_reg",
+        /// The device password id in force.
+        dev_passwd_id: num(u16) = "dev_passwd_id",
+        /// The configuration methods offered, hex.
+        sel_reg_config_methods: hex(u16) = "sel_reg_config_methods",
+    }
+
+    /// `WPS-ER-AP-SETTINGS`: the credentials read back from an AP.
+    WpsErApSettings("WPS-ER-AP-SETTINGS") {
+        /// The AP's UUID.
+        uuid: text = "uuid",
+        /// The network name, hex-encoded here rather than quoted.
+        ssid: text = "ssid",
+        /// The authentication types, hex.
+        auth_type: hex(u16) = "auth_type",
+        /// The encryption types, hex.
+        encr_type: hex(u16) = "encr_type",
+        /// The network key, hex-encoded.
+        key: text = "key",
+    }
+}
+
+views! {
+    /// `NAN-BOOTSTRAP-REQUEST`: a peer wants to start a pairing bootstrap.
+    NanBootstrapRequest("NAN-BOOTSTRAP-REQUEST") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+        /// The bootstrapping methods offered, hex.
+        pbm: hex(u16) = "pbm",
+        /// The local handle for this exchange.
+        handle: num(i32) = "handle",
+        /// The instance id the requestor used.
+        requestor_instance_id: num(u32) = "requestor_instance_id",
+        /// The name the peer offers for pairing, where it gave one.
+        pairing_name: text = "pairingName",
+        /// Its model name.
+        model_name: text = "modelName",
+        /// Its vendor.
+        vendor_name: text = "vendorName",
+        /// The locale those names are in.
+        locale: text = "locale",
+    }
+
+    /// `NAN-BOOTSTRAP-SUCCESS`: the bootstrap finished.
+    NanBootstrapSuccess("NAN-BOOTSTRAP-SUCCESS") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+        /// The bootstrapping method used, hex.
+        pbm: hex(u16) = "pbm",
+        /// The local handle for this exchange.
+        handle: num(i32) = "handle",
+        /// The instance id the requestor used.
+        requestor_instance_id: num(u32) = "requestor_instance_id",
+    }
+
+    /// `NAN-BOOTSTRAP-FAILURE`: it did not.
+    NanBootstrapFailure("NAN-BOOTSTRAP-FAILURE") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+        /// The bootstrapping method attempted, hex.
+        pbm: hex(u16) = "pbm",
+        /// Why it failed.
+        reason: num(u32) = "reason",
+        /// The local handle for this exchange.
+        handle: num(i32) = "handle",
+        /// The instance id the requestor used.
+        requestor_instance_id: num(u32) = "requestor_instance_id",
+    }
+
+    /// `NAN-CHAN-EVACUATION`: the cluster is leaving a channel.
+    NanChanEvacuation("NAN-CHAN-EVACUATION") {
+        /// Which availability map.
+        map_id: num(u32) = "map_id",
+        /// The frequency being vacated, in MHz.
+        freq: num(u32) = "freq",
+    }
+
+    /// `NAN-CLUSTER-JOIN`: this device joined a NAN cluster.
+    NanClusterJoin("NAN-CLUSTER-JOIN") {
+        /// The cluster's id, an address.
+        cluster_id: text = "cluster_id",
+        /// True where this device started the cluster rather than joined an
+        /// existing one. `new=` on the wire.
+        new_cluster: set = "new",
+    }
+
+    /// `NAN-DISCOVERY-RESULT`: a subscribe matched a publisher.
+    NanDiscoveryResult("NAN-DISCOVERY-RESULT") {
+        /// The subscribe this answers.
+        subscribe_id: num(u32) = "subscribe_id",
+        /// The publisher's instance id.
+        publish_id: num(u32) = "publish_id",
+        /// The publisher.
+        address: text = "address",
+        /// Whether further service discovery is offered.
+        fsd: set = "fsd",
+        /// Whether that discovery goes over GAS.
+        fsd_gas: set = "fsd_gas",
+        /// The service protocol type.
+        srv_proto_type: num(u8) = "srv_proto_type",
+        /// Service-specific information, hex-encoded.
+        ssi: text = "ssi",
+        /// Whether the publisher supports pairing setup.
+        pairing_setup_supp: set = "pairing_setup_supp",
+        /// Whether it supports caching the pairing identity key.
+        npk_nik_caching_supp: set = "npk_nik_caching_supp",
+        /// The bootstrapping methods it offers, hex.
+        pbm: hex(u16) = "pbm",
+        /// Its cipher suites.
+        cipher_suites: text = "cipher_suites",
+        /// A PMKID, where one was carried.
+        pmkid: text = "pmkid",
+        /// True where the match came by way of a proxy rather than direct.
+        proxied: flag = "proxied",
+        /// The name the peer offers for pairing.
+        pairing_name: text = "pairingName",
+        /// Its model name.
+        model_name: text = "modelName",
+        /// Its vendor.
+        vendor_name: text = "vendorName",
+        /// The locale those names are in.
+        locale: text = "locale",
+    }
+
+    /// `NAN-NDP-REQUEST`: a peer asks for a data path.
+    NanNdpRequest("NAN-NDP-REQUEST") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+        /// The initiator's data interface address.
+        init_ndi: text = "init_ndi",
+        /// The data path id.
+        ndp_id: num(u32) = "ndp_id",
+        /// The publish instance it belongs to.
+        publish_inst_id: num(u32) = "publish_inst_id",
+        /// Service-specific information, hex-encoded.
+        ssi: text = "ssi",
+        /// The cipher suite id.
+        csid: num(u32) = "csid",
+    }
+
+    /// `NAN-NDP-COUNTER-REQUEST`: the peer countered with its own terms.
+    NanNdpCounterRequest("NAN-NDP-COUNTER-REQUEST") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+        /// The initiator's data interface address.
+        init_ndi: text = "init_ndi",
+        /// The data path id.
+        ndp_id: num(u32) = "ndp_id",
+        /// Service-specific information, hex-encoded.
+        ssi: text = "ssi",
+    }
+
+    /// `NAN-NDP-CONNECTED`: the data path is up.
+    NanNdpConnected("NAN-NDP-CONNECTED") {
+        /// The peer's NAN management address.
+        peer: text = "peer",
+        /// The data path id.
+        ndp_id: num(u32) = "ndp_id",
+        /// This side's data interface address.
+        local_ndi: text = "local_ndi",
+        /// The peer's.
+        peer_ndi: text = "peer_ndi",
+        /// Service-specific information, hex-encoded.
+        ssi: text = "ssi",
+        /// The interface the data path runs on.
+        interface_id: text = "interface_id",
+    }
+
+    /// `NAN-NDP-DISCONNECTED`: the data path is down.
+    ///
+    /// `locally_generated` is written with a trailing comma by the daemon,
+    /// which the numeric accessors strip.
+    NanNdpDisconnected("NAN-NDP-DISCONNECTED") {
+        /// The peer's NAN management address.
+        peer: text = "peer",
+        /// The data path id.
+        ndp_id: num(u32) = "ndp_id",
+        /// This side's data interface address.
+        local_ndi: text = "local_ndi",
+        /// The peer's.
+        peer_ndi: text = "peer_ndi",
+        /// Why it ended.
+        reason: num(u32) = "reason",
+        /// Whether this side ended it.
+        locally_generated: num(u8) = "locally_generated",
+        /// Whether it ended in failure rather than by request.
+        failure: num(u8) = "failure",
+    }
+
+    /// `NAN-NIK-RECEIVED`: a peer's pairing identity key arrived.
+    NanNikReceived("NAN-NIK-RECEIVED") {
+        /// The identity key, hex.
+        nik: text = "nik",
+        /// The cipher version it belongs to.
+        cipher_version: num(u32) = "cipher_version",
+        /// The key management in use.
+        akmp: text = "akmp",
+        /// The pairwise key, hex.
+        pmk: text = "pmk",
+        /// How long it is good for, in seconds.
+        lifetime: num(u32) = "lifetime",
+        /// The identity it belongs to.
+        identity_id: num(u32) = "identity_id",
+    }
+
+    /// `NAN-PAIRING-REQUEST`: a peer wants to pair.
+    NanPairingRequest("NAN-PAIRING-REQUEST") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+        /// The cipher suite id.
+        csid: num(u32) = "csid",
+        /// The instance id it used.
+        instance_id: num(u32) = "instance_id",
+        /// The key management proposed.
+        key_mgmt: text = "key_mgmt",
+        /// Whether this is a verification of an existing pairing rather than
+        /// a new one.
+        verify: set = "verify",
+    }
+
+    /// `NAN-PAIRING-STATUS`: how a pairing attempt ended.
+    ///
+    /// `akmp` is written with a trailing comma, which the numeric accessors
+    /// strip and the text ones do not - the value is
+    /// [`Variables::get`](crate::event::Variables::get)'s to hand back as it
+    /// arrived.
+    NanPairingStatus("NAN-PAIRING-STATUS") {
+        /// The peer.
+        addr: text = "addr",
+        /// The key management used, with the daemon's trailing comma.
+        akmp: text = "akmp",
+        /// The cipher.
+        cipher: text = "cipher",
+        /// The outcome.
+        status: text = "status",
+        /// A pairwise key for the data path, where one was established.
+        nd_pmk: text = "nd_pmk",
+        /// The name the peer offers for pairing.
+        pairing_name: text = "pairingName",
+        /// Its model name.
+        model_name: text = "modelName",
+        /// Its vendor.
+        vendor_name: text = "vendorName",
+        /// The locale those names are in.
+        locale: text = "locale",
+    }
+
+    /// `NAN-PEER-SCHEDULE-CHANGED`: a peer moved its availability.
+    NanPeerScheduleChanged("NAN-PEER-SCHEDULE-CHANGED") {
+        /// The peer's NAN management address.
+        peer_nmi: text = "peer_nmi",
+    }
+
+    /// `NAN-PUBLISH-TERMINATED`: a publish stopped.
+    NanPublishTerminated("NAN-PUBLISH-TERMINATED") {
+        /// Which publish.
+        publish_id: num(u32) = "publish_id",
+        /// Why - `timeout`, `user-request` and the rest.
+        reason: text = "reason",
+    }
+
+    /// `NAN-SUBSCRIBE-TERMINATED`: a subscribe stopped.
+    NanSubscribeTerminated("NAN-SUBSCRIBE-TERMINATED") {
+        /// Which subscribe.
+        subscribe_id: num(u32) = "subscribe_id",
+        /// Why.
+        reason: text = "reason",
+    }
+
+    /// `NAN-RECEIVE`: a follow-up message arrived.
+    NanReceive("NAN-RECEIVE") {
+        /// The local instance it was addressed to.
+        id: num(u32) = "id",
+        /// The peer's instance id.
+        peer_instance_id: num(u32) = "peer_instance_id",
+        /// The peer.
+        address: text = "address",
+        /// The message, hex-encoded.
+        ssi: text = "ssi",
+    }
+
+    /// `NAN-REPLIED`: a publish answered a subscriber.
+    NanReplied("NAN-REPLIED") {
+        /// The publish that answered.
+        publish_id: num(u32) = "publish_id",
+        /// Who it answered.
+        address: text = "address",
+        /// The subscribe being answered.
+        subscribe_id: num(u32) = "subscribe_id",
+        /// The service protocol type.
+        srv_proto_type: num(u8) = "srv_proto_type",
+        /// Service-specific information, hex-encoded.
+        ssi: text = "ssi",
+    }
+
+    /// `NAN-SCHEDULE-UPDATE-DONE`: an availability change took effect.
+    NanScheduleUpdateDone("NAN-SCHEDULE-UPDATE-DONE") {
+        /// How it went.
+        status: text = "status",
+    }
+
+    /// `NAN-STOPPED`: NAN was switched off on an interface.
+    NanStopped("NAN-STOPPED") {
+        /// Which interface.
+        ifname: text = "ifname",
+    }
+
+    /// `NAN-TRANSMIT-STATUS`: what became of a follow-up message.
+    NanTransmitStatus("NAN-TRANSMIT-STATUS") {
+        /// The cookie from the command that sent it.
+        cookie: num(u32) = "cookie",
+        /// Whether the peer acknowledged it.
+        acked: set = "acked",
+    }
+
+    /// `P2P-FALLBACK-TO-GO-NEG`: joining failed, so group owner negotiation
+    /// will be tried instead.
+    P2pFallbackToGoNeg("P2P-FALLBACK-TO-GO-NEG") {
+        /// Why joining did not work - `GO-not-found`, `PD-failed`,
+        /// `join-failed`, `no-ACK-to-PD-Req`, `peer-not-running-GO`.
+        reason: text = "reason",
+    }
+
+    /// `P2P-GO-NEG-SUCCESS`: group owner negotiation settled.
+    P2pGoNegSuccess("P2P-GO-NEG-SUCCESS") {
+        /// Which side this device ended up on - `GO` or `client`.
+        role: text = "role",
+        /// The operating frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether 40 MHz was agreed.
+        ht40: set = "ht40",
+        /// The peer's device address.
+        peer_dev: text = "peer_dev",
+        /// Its interface address.
+        peer_iface: text = "peer_iface",
+        /// The WPS method that will provision the group.
+        wps_method: text = "wps_method",
+    }
+
+    /// `P2P-PERSISTENT-PSK-FAIL`: a persistent group's key could not be
+    /// stored.
+    P2pPersistentPskFail("P2P-PERSISTENT-PSK-FAIL") {
+        /// The network the key belonged to.
+        id: num(u32) = "id",
+    }
+
+    /// `P2P-PRESENCE-RESPONSE`: a group owner answered a presence request.
+    P2pPresenceResponse("P2P-PRESENCE-RESPONSE") {
+        /// The group owner.
+        src: text = "src",
+        /// Whether the request was granted.
+        status: num(u8) = "status",
+        /// The notice of absence schedule, hex-encoded.
+        noa: text = "noa",
+    }
+
+    /// `P2P-PROV-DISC-FAILURE`: provision discovery got no usable answer.
+    ///
+    /// `status` is a number where the peer answered and `N/A` where it did
+    /// not, so the accessor is `None` for the second case.
+    P2pProvDiscFailure("P2P-PROV-DISC-FAILURE") {
+        /// The peer.
+        p2p_dev_addr: text = "p2p_dev_addr",
+        /// The status, where one came back.
+        status: num(u8) = "status",
+        /// The advertisement id, hex, for a P2PS exchange.
+        adv_id: hex(u32) = "adv_id",
+        /// The deferred session response, where one was carried.
+        deferred_session_resp: text = "deferred_session_resp",
+    }
+
+    /// `P2P-NFC-BOTH-GO`: both devices are already group owners, so NFC
+    /// cannot join them.
+    P2pNfcBothGo("P2P-NFC-BOTH-GO") {
+        /// The peer.
+        peer: text = "peer",
+    }
+
+    /// `P2P-NFC-WHILE-CLIENT`: the peer is a client of another group.
+    P2pNfcWhileClient("P2P-NFC-WHILE-CLIENT") {
+        /// The peer.
+        peer: text = "peer",
+    }
+
+    /// `P2P-NFC-PEER-CLIENT`: the peer can be joined as a client of its
+    /// group.
+    P2pNfcPeerClient("P2P-NFC-PEER-CLIENT") {
+        /// The peer.
+        peer: text = "peer",
+        /// The group's frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// The group owner's device address.
+        go_dev_addr: text = "go_dev_addr",
+        /// The group's name, printf-escaping undone.
+        ssid: ssid = "ssid",
+    }
+
+    /// `PR-PEER-FOUND`: a proximity ranging peer was discovered.
+    PrPeerFound("PR-PEER-FOUND") {
+        /// The peer.
+        peer_addr: text = "peer_addr",
+        /// The PASN types it supports, hex.
+        pasn_type: hex(u8) = "pasn_type",
+        /// The name it gave.
+        name: text = "name",
+        /// Whether EDCA-based ranging is supported.
+        edca: set = "edca",
+        /// As the initiating station.
+        edca_ista: set = "edca_ista",
+        /// As the responding station.
+        edca_rsta: set = "edca_rsta",
+        /// Whether non-trigger-based ranging is supported.
+        ntb: set = "ntb",
+        /// As the initiating station.
+        ntb_ista: set = "ntb_ista",
+        /// As the responding station.
+        ntb_rsta: set = "ntb_rsta",
+        /// Whether secure LTF is supported.
+        secure_ltf: set = "secure_ltf",
+        /// Whether the peer supports 6 GHz.
+        six_ghz: set = "6ghz",
+        /// Where it was heard, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether its device identity key is valid.
+        dik_valid: set = "dik_valid",
+    }
+
+    /// `PR-PEER-MEASUREMENT`: one ranging measurement came back.
+    PrPeerMeasurement("PR-PEER-MEASUREMENT") {
+        /// The peer measured.
+        addr: text = "addr",
+        /// The measurement status.
+        status: num(u8) = "status",
+        /// Which burst this is.
+        burst_index: num(u32) = "burst_index",
+        /// True where the burst failed.
+        fail: set = "fail",
+        /// Why it failed.
+        fail_reason: num(u32) = "fail_reason",
+    }
+
+    /// `PR-PASN-NEGOTIATION-STARTED`: a secure ranging handshake began.
+    PrPasnNegotiationStarted("PR-PASN-NEGOTIATION-STARTED") {
+        /// The peer.
+        peer_addr: text = "peer_addr",
+        /// This side's role.
+        role: num(u8) = "role",
+        /// The ranging protocol.
+        protocol: num(u8) = "protocol",
+    }
+
+    /// `PR-RANGING-PARAMS`: the terms a ranging session settled on.
+    PrRangingParams("PR-RANGING-PARAMS") {
+        /// This device.
+        dev_addr: text = "dev_addr",
+        /// The peer.
+        peer_addr: text = "peer_addr",
+        /// This side's role.
+        role: num(u8) = "role",
+        /// The ranging protocol.
+        protocol: num(u8) = "protocol",
+        /// The frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// The channel.
+        channel: num(u32) = "channel",
+        /// The bandwidth.
+        bw: num(u32) = "bw",
+        /// The format and bandwidth code.
+        format_bw: num(u32) = "format_bw",
+    }
+
+    /// `PR-RANGING-COMPLETE`: a ranging session finished.
+    PrRangingComplete("PR-RANGING-COMPLETE") {
+        /// The cookie from the command that started it.
+        cookie: num(u64) = "cookie",
+    }
+
+    /// `PR-RANGING-TERMINATED`: a ranging session stopped early.
+    PrRangingTerminated("PR-RANGING-TERMINATED") {
+        /// Why.
+        reason: num(u32) = "reason",
+    }
+}
+
+views! {
+    /// `CTRL-EVENT-DISCONNECTED`: the association ended.
+    ///
+    /// The wire carries `bssid=` and `reason=`, and `locally_generated=1`
+    /// only when this side ended it - so
+    /// [`Disconnected::locally_generated`] is a plain bool, absence meaning
+    /// the AP's doing.
+    Disconnected("CTRL-EVENT-DISCONNECTED") {
+        /// The AP that was left.
+        bssid: text = "bssid",
+        /// The 802.11 reason code.
+        reason: num(u16) = "reason",
+        /// True when this side ended the association rather than the AP.
+        locally_generated: set = "locally_generated",
+    }
+
+    /// `CTRL-EVENT-SSID-TEMP-DISABLED`: the daemon has given up on a
+    /// network.
+    ///
+    /// The event that says why joining failed, emitted when the daemon
+    /// stops trying rather than once per attempt. `reason=WRONG_KEY` is the
+    /// wrong-passphrase signal a joining UI wants, and `auth_failures` tells
+    /// one fat-fingered attempt from a systematically refused association.
+    SsidTempDisabled("CTRL-EVENT-SSID-TEMP-DISABLED") {
+        /// The network id, as `LIST_NETWORKS` spells it.
+        id: num(u32) = "id",
+        /// The name as the octet string it is. The value arrives quoted and
+        /// printf-escaped; this undoes both.
+        ssid: ssid = "ssid",
+        /// Failed attempts before the daemon gave up.
+        auth_failures: num(u32) = "auth_failures",
+        /// How long it stays disabled, in seconds.
+        duration: num(i32) = "duration",
+        /// Why, as the daemon spells it: `WRONG_KEY`, `AUTH_FAILED`,
+        /// `CONN_FAILED` or `NO_PSK_AVAILABLE`.
+        reason: text = "reason",
+    }
+}

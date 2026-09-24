@@ -19,7 +19,6 @@ mod generated;
 pub use generated::EventKind;
 
 use crate::error::ParseError;
-use crate::ssid::Ssid;
 
 /// Priority prefix on an event message. wpa_supplicant uses the syslog levels;
 /// anything at or below [`Priority::MSGDUMP`] is debug chatter.
@@ -181,6 +180,17 @@ impl<'a> Variables<'a> {
             .last()
             .map(|(_, v)| v)
     }
+
+    /// Whether a bare token is present.
+    ///
+    /// Some fields are a word and not a pair - `CTRL-EVENT-ASSOC-REJECT`
+    /// appends `timeout`, `NAN-DISCOVERY-RESULT` appends `proxied` - so
+    /// [`Variables::iter`], which skips what has no `=`, cannot see them.
+    /// The whole token has to match: `params.contains("timeout")` would also
+    /// match a `reason=timeout` that meant something else.
+    pub fn has(&self, token: &str) -> bool {
+        split_params(self.0).any(|found| found == token)
+    }
 }
 
 /// Strip the quotes a value arrived in.
@@ -246,6 +256,12 @@ fn split_params(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+pub mod views;
+
+/// The two views that predate [`views`], re-exported where they have
+/// always lived.
+pub use views::{Disconnected, SsidTempDisabled};
+
 /// A typed view over one event's payload.
 ///
 /// Views exist only for events with a real consumer; everything else stays raw
@@ -268,87 +284,5 @@ pub trait View<'a>: Sized {
             });
         }
         Ok(Self::from_variables(event.variables()))
-    }
-}
-
-/// `CTRL-EVENT-DISCONNECTED`: the association ended.
-///
-/// The wire carries `bssid=` and `reason=`, and `locally_generated=1` only
-/// when this side ended it - so [`Disconnected::locally_generated`] is a plain
-/// bool, absence meaning the AP's doing.
-#[derive(Debug, Clone, Copy)]
-pub struct Disconnected<'a>(Variables<'a>);
-
-impl<'a> View<'a> for Disconnected<'a> {
-    const NAME: &'static str = "CTRL-EVENT-DISCONNECTED";
-
-    fn from_variables(variables: Variables<'a>) -> Self {
-        Disconnected(variables)
-    }
-}
-
-impl<'a> Disconnected<'a> {
-    /// The AP that was left.
-    pub fn bssid(&self) -> Option<&'a str> {
-        self.0.get("bssid")
-    }
-
-    /// The 802.11 reason code.
-    pub fn reason(&self) -> Option<u16> {
-        self.0.get("reason").and_then(|v| v.parse().ok())
-    }
-
-    /// True when this side ended the association rather than the AP.
-    pub fn locally_generated(&self) -> bool {
-        self.0.get("locally_generated") == Some("1")
-    }
-}
-
-/// `CTRL-EVENT-SSID-TEMP-DISABLED`: the daemon has given up on a network.
-///
-/// The event that says why joining failed, emitted when the daemon stops
-/// trying rather than once per attempt. `reason=WRONG_KEY` is the
-/// wrong-passphrase signal a joining UI wants, and `auth_failures` tells one
-/// fat-fingered attempt from a systematically refused association.
-#[derive(Debug, Clone, Copy)]
-pub struct SsidTempDisabled<'a>(Variables<'a>);
-
-impl<'a> View<'a> for SsidTempDisabled<'a> {
-    const NAME: &'static str = "CTRL-EVENT-SSID-TEMP-DISABLED";
-
-    fn from_variables(variables: Variables<'a>) -> Self {
-        SsidTempDisabled(variables)
-    }
-}
-
-impl<'a> SsidTempDisabled<'a> {
-    /// The network id, as `LIST_NETWORKS` spells it.
-    pub fn id(&self) -> Option<u32> {
-        self.0.get("id").and_then(|v| v.parse().ok())
-    }
-
-    /// The name as the octet string it is. The value arrives quoted and
-    /// printf-escaped; this undoes both.
-    pub fn ssid(&self) -> Result<Option<Ssid>, ParseError> {
-        self.0
-            .get("ssid")
-            .map(|value| {
-                Ssid::from_printf(value).map_err(|source| ParseError::Ssid {
-                    key: "ssid".to_owned(),
-                    source,
-                })
-            })
-            .transpose()
-    }
-
-    /// Failed attempts before the daemon gave up.
-    pub fn auth_failures(&self) -> Option<u32> {
-        self.0.get("auth_failures").and_then(|v| v.parse().ok())
-    }
-
-    /// Why, as the daemon spells it: `WRONG_KEY`, `AUTH_FAILED`,
-    /// `CONN_FAILED` or `NO_PSK_AVAILABLE`.
-    pub fn reason(&self) -> Option<&'a str> {
-        self.0.get("reason")
     }
 }

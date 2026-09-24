@@ -122,6 +122,33 @@ reply is never interleaved with an event — though one connection works too,
 since an event arriving mid-command is set aside rather than mistaken for the
 reply.
 
+`Event::parse` splits the priority prefix, the name and the payload; `kind()`
+matches the name against the 276 the header declares. An event whose payload
+is `key=value` pairs also has a typed view in `event::views`:
+
+```rust
+match event.kind() {
+    EventKind::CtrlEventSignalChange => {
+        let signal = SignalChange::from_event(&event)?;
+        println!("{:?} dBm", signal.signal());
+    }
+    _ => {}
+}
+```
+
+There are 88 of them, one per event that carries nothing but pairs, from a
+sweep of every `wpa_msg*` site in hostap. A view is a newtype over the
+payload and nothing else, so reading one allocates nothing and parses only
+the field asked for. Every accessor answers `Option`, because the daemon
+writes several forms of some events and a field one form omits is not an
+error. Where a numeric field is sometimes a word — `status_code=timedout`
+when an AP never answered — the typed accessor is `None` and `variables()`
+still has the text.
+
+The events with a positional payload (`CTRL-EVENT-NETWORK-ADDED 3`), a
+keyword-led choice of shapes (`CTRL-EVENT-DSCP-POLICY`), or prose
+(`DPP-FAIL`) have no view: `params` is the honest answer for those.
+
 ## What an AP offers
 
 The `flags` column of a scan result is a compact spelling of the BSS's
