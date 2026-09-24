@@ -23,9 +23,9 @@ Point the client at hostapd's directory and everything works the same way.
 ## Two daemons
 
 One protocol serves wpa_supplicant and hostapd — the same datagram socket,
-the same framing, the same event stream — but not with one vocabulary. Of the
-command surface here, 44 verbs reach either daemon, 145 only wpa_supplicant
-and 50 only hostapd.
+the same framing, the same event stream — but not with one vocabulary. The
+command surface is split to match: 47 methods reach either daemon, 167 only
+wpa_supplicant and 46 only hostapd.
 
 ```rust
 use ctrl_iface::hostapd::Hostapd;
@@ -76,9 +76,11 @@ wpa_supplicant running its own access point proxies a few verbs
 (`DEAUTHENTICATE`, the ACL pair, `CHAN_SWITCH`) to the hostapd code inside
 it, which is why those appear on both clients.
 
-Every verb either dispatcher matches is covered, bar two classes: the 64
-needing `CONFIG_TESTING_OPTIONS`, which export live key material or inject
-raw frames, and `BLACKLIST`, a deprecated alias upstream keeps for
+Every verb either dispatcher matches is covered, bar what needs a build
+this crate cannot assume: the 47 behind `CONFIG_TESTING_OPTIONS`, which
+export live key material or inject raw frames; `COOKIE` and `GET_COOKIE`,
+which belong to the UDP control interface; `DRIVER`, which is Android-only;
+`MODULE_TESTS`; and `BLACKLIST`, a deprecated alias upstream keeps for
 `BSSID_IGNORE`.
 
 ## Replies borrow the caller's buffer
@@ -136,10 +138,9 @@ match event.kind() {
 }
 ```
 
-There are 88 of them, one per event that carries nothing but pairs, from a
-sweep of every `wpa_msg*` site in hostap. A view is a newtype over the
-payload and nothing else, so reading one allocates nothing and parses only
-the field asked for. Every accessor answers `Option`, because the daemon
+There are 191 of them, from a sweep of every `wpa_msg*` site in hostap. A
+view is a newtype over the payload and nothing else, so reading one
+allocates nothing and parses only the field asked for. Every accessor answers `Option`, because the daemon
 writes several forms of some events and a field one form omits is not an
 error. Where a numeric field is sometimes a word — `status_code=timedout`
 when an AP never answered — the typed accessor is `None` and `variables()`
@@ -173,6 +174,58 @@ daemon has them.
 
 What has no view is prose. `DPP-FAIL` is an English sentence in twenty
 spellings, and `params` is the honest answer for it.
+
+## Event levels
+
+An attached connection can ask to be told less. `LEVEL <priority>` drops
+events below the priority given — the `<n>` prefix `event` already parses
+— and it does so *per connection*, so a second attached connection keeps its
+own setting.
+
+```rust
+let mut monitor = Client::open("wlan0")?.attach(&mut buf).map_err(|e| e.source)?;
+monitor.level(Priority::INFO, &mut buf)?;
+```
+
+It lives on `Attached` rather than `Client` because the daemon looks the
+sender up among its attached monitors and refuses one that is not there:
+there is nothing to set the level of until `ATTACH` has been sent, which the
+typestate says rather than the documentation. Distinct from `LOG_LEVEL`,
+which sets what the daemon writes to its own log rather than what it sends
+you.
+
+wpa_supplicant answers `LEVEL` in `ctrl_iface_unix.c`, before its command
+dispatcher sees it, which is why it does not appear in `ctrl_iface.c`'s table
+of commands.
+
+## Asking for a credential
+
+A network whose secret is not in the configuration — an enterprise password
+kept out of a file, a SIM response, a token's one-time code — stalls
+mid-authentication while the daemon asks for it. It asks with a `CTRL-REQ-`
+event and waits.
+
+```rust
+if let Some(request) = Request::parse(&event) {
+    wpa.ctrl_rsp(&request, &password_for(request.prompt), &mut buf)?;
+}
+```
+
+This is the one place in the interface where a command is an event's reply,
+and the only one the crate could *see* without being able to answer. The
+field and network come from the request rather than from the caller, because
+a right value against a wrong id is a refusal that reads like a rejected
+credential.
+
+`Request::parse` rather than the `View` trait: `Event::parse` splits a
+message at its first space, and in `CTRL-REQ-PASSWORD-1:Password needed for
+SSID foo` that falls in the middle of the prompt — so the field, the network
+and the first word of the prompt are all inside what `Event` calls the name.
+
+A field this crate does not know yields `None` rather than a best guess: the
+daemon keeps waiting either way, and a wrong field is a `FAIL` that looks
+like the credential was refused. `EXT_CERT_CHECK` takes `good` or `bad` and
+nothing else, so it has its own `Verdict` and its own method.
 
 ## What an AP offers
 
@@ -351,58 +404,6 @@ compile. A frequency with no global operating class is refused rather than
 rounded to a neighbour: a peer announces on the channel its own URI names, so
 a listener anywhere else hears nothing — indistinguishable from a peer that
 never announced.
-
-## Asking for a credential
-
-A network whose secret is not in the configuration — an enterprise password
-kept out of a file, a SIM response, a token's one-time code — stalls
-mid-authentication while the daemon asks for it. It asks with a `CTRL-REQ-`
-event and waits.
-
-```rust
-if let Some(request) = Request::parse(&event) {
-    wpa.ctrl_rsp(&request, &password_for(request.prompt), &mut buf)?;
-}
-```
-
-This is the one place in the interface where a command is an event's reply,
-and the only one the crate could *see* without being able to answer. The
-field and network come from the request rather than from the caller, because
-a right value against a wrong id is a refusal that reads like a rejected
-credential.
-
-`Request::parse` rather than the `View` trait: `Event::parse` splits a
-message at its first space, and in `CTRL-REQ-PASSWORD-1:Password needed for
-SSID foo` that falls in the middle of the prompt — so the field, the network
-and the first word of the prompt are all inside what `Event` calls the name.
-
-A field this crate does not know yields `None` rather than a best guess: the
-daemon keeps waiting either way, and a wrong field is a `FAIL` that looks
-like the credential was refused. `EXT_CERT_CHECK` takes `good` or `bad` and
-nothing else, so it has its own `Verdict` and its own method.
-
-## Event levels
-
-An attached connection can ask to be told less. `LEVEL <priority>` drops
-events below the priority given — the `<n>` prefix `events.rs` already parses
-— and it does so *per connection*, so a second attached connection keeps its
-own setting.
-
-```rust
-let mut monitor = Client::open("wlan0")?.attach(&mut buf).map_err(|e| e.source)?;
-monitor.level(Priority::INFO, &mut buf)?;
-```
-
-It lives on `Attached` rather than `Client` because the daemon looks the
-sender up among its attached monitors and refuses one that is not there:
-there is nothing to set the level of until `ATTACH` has been sent, which the
-typestate says rather than the documentation. Distinct from `LOG_LEVEL`,
-which sets what the daemon writes to its own log rather than what it sends
-you.
-
-wpa_supplicant answers `LEVEL` in `ctrl_iface_unix.c`, before its command
-dispatcher sees it, which is why it does not appear in `ctrl_iface.c`'s table
-of commands.
 
 ## NAN (Neighbor Awareness Networking)
 

@@ -47,6 +47,20 @@ macro_rules! blocking_commands {
     };
 }
 
+/// Count a command list, so the numbers in the documentation are checked
+/// rather than remembered.
+///
+/// Every emitter takes a lifetime it does not use here, which is why this
+/// one takes and ignores it too.
+#[cfg(test)]
+macro_rules! count_commands {
+    ($lt:lifetime => $(
+        $(#[$meta:meta])* $name:ident ( $($arg:ident : $ty:ty),* ) -> $out:ty = $ctor:expr;
+    )*) => {
+        [$(stringify!($name)),*].len()
+    };
+}
+
 /// The commands both daemons answer.
 macro_rules! for_each_shared_command {
     ($emit:ident, $lt:lifetime) => {
@@ -1276,4 +1290,27 @@ macro_rules! for_each_hostapd_command {
             remove_bss(ifname: &str) -> () = Ok_(format!("REMOVE {ifname}"));
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    /// The counts `CLAUDE.md` and `README.md` quote.
+    ///
+    /// A command added to a list without the documentation being told is
+    /// the rot this catches. Update both when this fails - the numbers are
+    /// how a reader judges what the crate covers.
+    #[test]
+    fn the_documented_command_counts_are_the_real_ones() {
+        assert_eq!(for_each_shared_command!(count_commands, 'a), 47, "shared");
+        assert_eq!(
+            for_each_supplicant_command!(count_commands, 'a),
+            167,
+            "wpa_supplicant-only"
+        );
+        assert_eq!(
+            for_each_hostapd_command!(count_commands, 'a),
+            46,
+            "hostapd-only"
+        );
+    }
 }
