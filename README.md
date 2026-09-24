@@ -425,6 +425,7 @@ without one — so neither end of the command is free.
 Configurator:
 
 ```sh
+dpp --iface wlan0 --qr enrollee qr              # draws a QR code, waits
 dpp --iface wlan0 enrollee pkex                 # shows a code, waits
 dpp --iface wlan0 configurator --code 123456 \
     --ssid "Café" --passphrase hunter2hunter2   # hands the network over
@@ -443,6 +444,13 @@ dpp --iface wlan0 rescue --peer-uri "DPP:C:81/6;M:…;K:…;;" \
 `DPP-CHIRP-RX` fires for every announcement heard, with `id=-1` where the
 identity is one this device does not hold — so the event is not the signal,
 the id is.
+
+`--qr` draws the URI on stderr while stdout still gets the URI by itself,
+so a script can read one while a person scans the other. The colours are
+forced to black on white rather than left to the terminal: the renderer
+draws a dark module as a block glyph, which takes the foreground colour,
+so on a dark theme the code would come out inverted — and the one thing it
+has to do is scan.
 
 Most of what goes wrong with DPP is a timing problem rather than a refused
 command, and the example's comments say which parts are load-bearing: the

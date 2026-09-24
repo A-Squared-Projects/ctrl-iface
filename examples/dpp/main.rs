@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! # the device being added, showing a QR code for a phone to scan
-//! dpp --iface wlan0 enrollee qr --freq 2412
+//! dpp --iface wlan0 --qr enrollee qr --freq 2412
 //!
 //! # the device being added, showing a code for somebody to type elsewhere
 //! dpp --iface wlan0 enrollee pkex
@@ -40,6 +40,7 @@ mod session;
 use clap::{Parser, Subcommand};
 use ctrl_iface::dpp::{self, Params};
 use ctrl_iface::{Credential, DppConf, Error, OperatingChannel, Psk, Ssid};
+use qrcode::{render::unicode, QrCode};
 use session::{Outcome, Session};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -75,6 +76,13 @@ struct Cli {
     /// The daemon's control directory, where it is not the default.
     #[arg(long)]
     ctrl_dir: Option<PathBuf>,
+
+    /// Draw the URI as a QR code on stderr as well as printing it.
+    ///
+    /// For the roles that publish one. The URI still goes to stdout by
+    /// itself, so a script can read it while a person reads the code.
+    #[arg(long)]
+    qr: bool,
 
     #[command(subcommand)]
     role: Role,
@@ -218,8 +226,8 @@ fn run(cli: Cli) -> Result<Outcome, String> {
             how: Bootstrap::Qr { freq },
         } => {
             let uri = start_qr(&mut session, *freq).map_err(|e| e.to_string())?;
-            println!("{uri}");
-            eprintln!("Scan that, or render it as a QR code. Listening on {freq} MHz.");
+            publish(&uri, cli.qr);
+            eprintln!("Listening on {freq} MHz for a Configurator to answer.");
             session.run(patience).map_err(|e| e.to_string())
         }
         Role::Enrollee {
@@ -243,7 +251,7 @@ fn run(cli: Cli) -> Result<Outcome, String> {
         } => {
             let uri = start_announce(&mut session, key.as_deref(), *freq, *iterations)
                 .map_err(|e| e.to_string())?;
-            println!("{uri}");
+            publish(&uri, cli.qr);
             eprintln!("Announcing on {freq} MHz. A peer holding that URI can answer.");
             session.run(patience).map_err(|e| e.to_string())
         }
@@ -262,6 +270,55 @@ fn run(cli: Cli) -> Result<Outcome, String> {
             outcome.map_err(|e| e.to_string())
         }
     }
+}
+
+/// Put the URI where both a script and a person can get at it.
+///
+/// The URI alone on stdout, so `dpp enrollee qr > uri` still does what it
+/// looks like, and the code on stderr beside the rest of the progress.
+fn publish(uri: &str, qr: bool) {
+    println!("{uri}");
+    if qr {
+        match render_qr(uri) {
+            Ok(code) => eprint!("{code}"),
+            // Not expected: a DPP URI is about a hundred characters and
+            // the limit is in the thousands, varying with the content's
+            // encoding mode. Reported rather than swallowed, because a
+            // silent absence would read as the flag not working
+            Err(error) => eprintln!("(no QR code: {error})"),
+        }
+    }
+}
+
+/// A QR code for a terminal, two module rows to a line of half blocks.
+///
+/// The colours are forced rather than left to the terminal. `Dense1x2`
+/// draws a dark module as a block glyph, which takes the terminal's
+/// foreground colour - so on a dark theme the dark modules come out light
+/// and the code is inverted. Some scanners cope and some do not, and the
+/// one thing this has to do is scan. Black on white, set explicitly, is
+/// right on any theme.
+///
+/// Only where stderr is a terminal: piped, the escapes would be noise in
+/// whatever is reading it.
+fn render_qr(uri: &str) -> Result<String, qrcode::types::QrError> {
+    use std::io::IsTerminal;
+
+    let code = QrCode::new(uri.as_bytes())?;
+    let image = code.render::<unicode::Dense1x2>().quiet_zone(true).build();
+
+    if !std::io::stderr().is_terminal() {
+        return Ok(format!("{image}\n"));
+    }
+    // Black on white, one line at a time, so the background covers the
+    // whole code and not just the glyphs
+    let mut out = String::with_capacity(image.len() * 2);
+    for line in image.lines() {
+        out.push_str("\u{1b}[30;107m");
+        out.push_str(line);
+        out.push_str("\u{1b}[0m\n");
+    }
+    Ok(out)
 }
 
 /// Publish a lasting identity and announce it: the lost device's half.
