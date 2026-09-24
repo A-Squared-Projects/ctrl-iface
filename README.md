@@ -116,6 +116,14 @@ ssid.escaped().to_string()  // the daemon's own printable spelling
 It is deliberately not `Display`: a lossy rendering would make two different
 networks look identical.
 
+The daemon spells a name three ways in its config, and only one of them is
+escaped: `"..."` is taken verbatim between the opening quote and the *last*
+quote in the value, `P"..."` is printf-decoded, and a bare hex string is
+whatever it decodes to. `quote` therefore wraps and does not escape, and
+`config_value` picks the form that survives. Escaping a `"..."` value sends
+the backslashes to the daemon as content — a passphrase one character too
+long, and an association that fails with nothing said about why.
+
 ## Events
 
 A connection receives unsolicited events only after `ATTACH`. Use a second

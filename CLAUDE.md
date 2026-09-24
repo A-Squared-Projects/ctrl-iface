@@ -105,6 +105,12 @@ only thing standing between a wrong guess and a bare `FAIL` on a device.
 
 ## What the daemons do to an event payload
 
+- **A quoted config value is not escaped.** `wpa_config_parse_string` reads
+  the `"..."` form verbatim, from the opening quote to the *last* quote in
+  the value; the printf escapes live in `P"..."` and only there. `psk=`
+  has its own parser with the same rule. So `quote` wraps and does not
+  escape — a value quoted with `\"` reaches the daemon with the backslash
+  still in it.
 - **Both quote characters appear.** `ssid="..."` in the supplicant's network
   events, `subject='...'` in the EAP ones. A quote opens a span only where a
   value begins, so an apostrophe inside a value is content.

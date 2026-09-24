@@ -329,16 +329,23 @@ impl fmt::Debug for Ssid {
 }
 
 /// Wrap a value in the quotes wpa_supplicant expects for string network
-/// variables (`ssid`, `psk`, `identity`, ...), escaping what it cannot take raw.
+/// variables (`ssid`, `psk`, `identity`, ...).
+///
+/// Nothing inside is escaped, because nothing inside is decoded.
+/// `wpa_config_parse_string` reads the `"..."` form as the bytes between
+/// the opening quote and the *last* quote in the value, verbatim; the
+/// printf escapes live in the `P"..."` form and only there. A value quoted
+/// with `\"` therefore reaches the daemon with the backslash still in it -
+/// a passphrase one character too long, and an association that fails with
+/// nothing said about why.
+///
+/// Using the last quote rather than the first is what makes this safe: the
+/// closing quote added here is always the final character, so a value
+/// carrying quotes of its own still ends where it should.
 pub fn quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
-    for ch in value.chars() {
-        if ch == '\\' || ch == '"' {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
+    out.push_str(value);
     out.push('"');
     out
 }
