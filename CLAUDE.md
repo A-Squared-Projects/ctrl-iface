@@ -244,13 +244,18 @@ Reach for the library's own function before writing one: the `--hex` SSID
 flags go through `Ssid::from_config`, which already reads the three
 spellings the daemon writes, rather than decoding hex by hand.
 
-Reach for a dev-dependency before hand-rolling something with known
-failure modes. `clap`, `qrcode`, `getrandom` and `unicode-width` are
-there for that reason, and a dev-dependency changes nothing a consumer of
-the library builds - the four runtime dependencies are the whole of it.
-A PKEX code in particular comes from `getrandom` and not from the clock:
-the five guesses the responder allows are a budget against a code drawn
-evenly from a million, and a clock-derived one hands most of that away.
+Reach for a dev-dependency before hand-rolling something whose easy
+version is subtly wrong. `clap`, `qrcode`, `getrandom` and
+`unicode-width` are there for that reason, and a dev-dependency changes
+nothing a consumer of the library builds - the four runtime dependencies
+are the whole of it.
+
+A PKEX code comes from `getrandom` and not from the clock: the five
+guesses the responder allows are a budget against a code drawn evenly
+from a million, and a clock-derived one hands most of that away. The
+crate is doing more than wrapping a file read - on Linux it calls
+`getrandom(2)` with flags of 0, which blocks until the pool is seeded,
+where opening `/dev/urandom` returns unseeded output early in boot.
 
 ## Secrets
 

@@ -64,6 +64,14 @@ const CODE_DIGITS: u32 = 6;
 /// an attacker who knows within a second when a device was put into
 /// onboarding knows most of a clock-derived one.
 ///
+/// `getrandom` rather than reading `/dev/urandom` here, for one reason
+/// worth naming: on Linux it calls the `getrandom(2)` syscall with flags
+/// of 0, which *blocks until the pool is seeded*. Opening the file does
+/// not - early in boot it returns output that is not yet random, which is
+/// exactly when a device is likely to be onboarding. The crate keeps the
+/// file only as a fallback for kernels before 3.17, and polls
+/// `/dev/random` first even then.
+///
 /// Rejection rather than `% 1_000_000`: `u32::MAX` is not a whole number of
 /// millions, so the remainder would make the low codes likelier than the
 /// high ones. The bias is small and there is no reason to carry it.
