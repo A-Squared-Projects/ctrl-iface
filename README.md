@@ -422,6 +422,20 @@ dpp --iface wlan0 configurator --code 123456 \
     --ssid "Café" --passphrase hunter2hunter2   # hands the network over
 ```
 
+It also has the pair for a device nobody is standing in front of, which
+cannot be shown a code at all. That one announces an identity it published
+while it was still reachable, and a device that stored the identity answers:
+
+```sh
+dpp --iface wlan0 announce --key 30770201…      # the device that lost its network
+dpp --iface wlan0 rescue --peer-uri "DPP:C:81/6;M:…;K:…;;" \
+    --ssid "Café" --passphrase hunter2hunter2
+```
+
+`DPP-CHIRP-RX` fires for every announcement heard, with `id=-1` where the
+identity is one this device does not hold — so the event is not the signal,
+the id is.
+
 Most of what goes wrong with DPP is a timing problem rather than a refused
 command, and the example's comments say which parts are load-bearing: the
 `DPP_STOP_LISTEN` that clears a stale exchange nothing else expires, the

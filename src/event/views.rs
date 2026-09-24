@@ -525,8 +525,14 @@ views! {
 
     /// `DPP-CHIRP-RX`: a presence announcement arrived.
     DppChirpRx("DPP-CHIRP-RX") {
-        /// The bootstrapping id the hash matched, where one did.
-        id: num(u32) = "id",
+        /// The bootstrapping id the hash matched, or `-1` where nothing
+        /// did.
+        ///
+        /// Signed because the daemon writes `id=%d` and passes -1 for a
+        /// hash it does not hold - a device announcing itself to someone
+        /// who has never been told its identity. The event fires either
+        /// way, and only the id tells the two apart.
+        id: num(i32) = "id",
         /// Who sent it.
         src: text = "src",
         /// Where it was heard, in MHz.

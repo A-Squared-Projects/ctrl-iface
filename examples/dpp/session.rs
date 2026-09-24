@@ -7,7 +7,7 @@
 
 use ctrl_iface::command::Ok_;
 use ctrl_iface::dpp;
-use ctrl_iface::event::views::{DppNetworkId, DppTx, DppTxStatus};
+use ctrl_iface::event::views::{DppChirpRx, DppNetworkId, DppTx, DppTxStatus};
 use ctrl_iface::event::View;
 use ctrl_iface::{Attached, Buf, Client, Command, Error, EventKind, NetworkId, Result};
 use std::path::Path;
@@ -224,6 +224,16 @@ impl Session {
         let _ = self.wpa.set("dpp_configurator_params", "", &mut self.buf);
     }
 
+    /// Set the configuration to hand to whoever announces themselves.
+    ///
+    /// A global variable rather than a command's parameters, because the
+    /// exchange this answers has not started yet: the daemon builds it from
+    /// the announcement and reads this on the way through.
+    pub fn set_configurator_params(&mut self, params: &str) -> Result<()> {
+        self.wpa
+            .set("dpp_configurator_params", params, &mut self.buf)
+    }
+
     /// Park the radio and remember where, so it can be parked again.
     pub fn listen(&mut self, frequency: u32) -> Result<()> {
         self.frequency = Some(frequency);
@@ -286,6 +296,18 @@ impl Session {
                     // exchange — nothing is expected to arrive on it
                     if let Some(frequency) = self.frequency {
                         self.tidy(dpp::listen(frequency, &Default::default()));
+                    }
+                }
+                EventKind::DppChirpRx => {
+                    // The event fires for every announcement heard, and
+                    // `id=-1` is one whose identity this device does not
+                    // hold - somebody else's device, announcing to whoever
+                    // stored its URI. The daemon does nothing more with it
+                    match DppChirpRx::from_event(&event).ok().and_then(|rx| rx.id()) {
+                        Some(id) if id >= 0 => {
+                            eprintln!("  (that is the device we are waiting for)")
+                        }
+                        _ => eprintln!("  (another device's announcement, ignored)"),
                     }
                 }
                 EventKind::DppConfReqRx => self.handed_over = true,

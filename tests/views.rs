@@ -294,3 +294,16 @@ fn a_station_event_is_just_its_address() {
         assert_eq!(address, Some("02:00:00:00:02:00"));
     }
 }
+
+#[test]
+fn a_chirp_from_a_stranger_is_minus_one_and_not_absent() {
+    // dpp.c passes `peer_bi ? peer_bi->id : -1`, so the event fires for
+    // every announcement heard and only the id says whether this device
+    // holds the identity that sent it
+    let known = Event::parse("<3>DPP-CHIRP-RX id=2 src=02:00:00:00:01:00 freq=2437 hash=abcd\n");
+    assert_eq!(DppChirpRx::from_event(&known).unwrap().id(), Some(2));
+
+    let stranger =
+        Event::parse("<3>DPP-CHIRP-RX id=-1 src=02:00:00:00:09:00 freq=2437 hash=ffff\n");
+    assert_eq!(DppChirpRx::from_event(&stranger).unwrap().id(), Some(-1));
+}

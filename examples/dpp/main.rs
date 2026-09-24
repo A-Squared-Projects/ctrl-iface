@@ -10,7 +10,19 @@
 //! # the device handing its network over, given that code
 //! dpp --iface wlan0 configurator --code 123456 --ssid "Café" \
 //!     --passphrase hunter2hunter2
+//!
+//! # a device whose network changed under it, announcing itself
+//! dpp --iface wlan0 announce --key 30770201...
+//!
+//! # a device that stored that announcement's URI, answering it
+//! dpp --iface wlan0 rescue --peer-uri "DPP:C:81/6;M:...;K:...;;" \
+//!     --ssid "Café" --passphrase hunter2hunter2
 //! ```
+//!
+//! The last pair is for a device nobody is standing in front of. It cannot
+//! be shown a code, so instead it announces an identity it published while
+//! it was still reachable, and a device that stored that identity answers
+//! with whatever network it is on now.
 //!
 //! The Enrollee is the device joining and the Configurator is the device
 //! that already has a network and hands it over. Which one shows a QR code
@@ -78,6 +90,45 @@ enum Role {
     /// Be the device handing its network over, by a code read off the other
     /// device's screen.
     Configurator(Configure),
+    /// Be a device that has lost its network: publish a lasting identity
+    /// and announce it, for a peer that already holds that identity to
+    /// answer.
+    Announce {
+        /// The private key to build the identity from, as a hex DER
+        /// ECPrivateKey. Without one the identity is new each time, and a
+        /// peer that stored the old URI will not recognise this device.
+        #[arg(long)]
+        key: Option<String>,
+
+        /// The channel to announce on, in MHz. The peer has to be
+        /// listening on the same one, and the URI says which it is.
+        #[arg(long, default_value_t = PKEX_FREQUENCY)]
+        freq: u32,
+
+        /// How many times to cycle the announcement.
+        #[arg(long, default_value_t = 10)]
+        iterations: u32,
+    },
+    /// Answer a device that has lost its network, whose identity this one
+    /// already holds.
+    Rescue(Rescue),
+}
+
+#[derive(clap::Args)]
+struct Rescue {
+    /// The lost device's DPP URI, as it published while it was still
+    /// reachable.
+    #[arg(long)]
+    peer_uri: String,
+
+    /// The channel to listen on, in MHz. It has to be the one the peer's
+    /// own URI names, or the announcement is never heard - which looks
+    /// exactly like a device that never announced.
+    #[arg(long, default_value_t = PKEX_FREQUENCY)]
+    freq: u32,
+
+    #[command(flatten)]
+    network: Network,
 }
 
 #[derive(Subcommand)]
@@ -102,6 +153,13 @@ struct Configure {
     #[arg(long)]
     code: String,
 
+    #[command(flatten)]
+    network: Network,
+}
+
+/// The network a Configurator hands over, however it was asked to.
+#[derive(clap::Args)]
+struct Network {
     /// The network to hand over.
     #[arg(long)]
     ssid: String,
@@ -171,7 +229,112 @@ fn run(cli: Cli) -> Result<Outcome, String> {
             eprintln!("Offering the network to whichever device is showing that code.");
             session.run(patience).map_err(|e| e.to_string())
         }
+        Role::Announce {
+            key,
+            freq,
+            iterations,
+        } => {
+            let uri = start_announce(&mut session, key.as_deref(), *freq, *iterations)
+                .map_err(|e| e.to_string())?;
+            println!("{uri}");
+            eprintln!("Announcing on {freq} MHz. A peer holding that URI can answer.");
+            session.run(patience).map_err(|e| e.to_string())
+        }
+        Role::Rescue(rescue) => {
+            start_rescue(&mut session, rescue)?;
+            eprintln!(
+                "Listening on {} MHz for that device to announce itself.",
+                rescue.freq
+            );
+            let outcome = session.run(patience);
+            // The configuration holds this network's passphrase, and
+            // leaving it set would have the daemon hand it to the next
+            // device that announces a matching identity, at a moment
+            // nobody chose
+            session.clear_configurator_params();
+            outcome.map_err(|e| e.to_string())
+        }
     }
+}
+
+/// Publish a lasting identity and announce it: the lost device's half.
+///
+/// The key is what makes the identity lasting. Generated afresh each time,
+/// the URI changes at every boot and a peer that stored the old one no
+/// longer recognises the announcement - which is the whole mechanism.
+fn start_announce(
+    session: &mut Session,
+    key: Option<&str>,
+    frequency: u32,
+    iterations: u32,
+) -> Result<String, Error> {
+    session.prepare_enrollee()?;
+
+    let channel = operating_channel(frequency)?;
+    let mut bootstrap = Params::new()
+        .set("type", "qrcode")
+        .set("mac", session.mac()?)
+        .set("chan", channel);
+    if let Some(key) = key {
+        bootstrap = bootstrap.set("key", key);
+    }
+
+    let own = session.send(dpp::bootstrap_gen(&bootstrap))?;
+    let uri = session.text(dpp::bootstrap_get_uri(own))?;
+
+    // The announcement carries a hash of this key, and a peer answers only
+    // where it holds the bootstrap that hash belongs to. Everyone else
+    // hears it, raises DPP-CHIRP-RX with id=-1, and does nothing
+    let chirp = Params::new().set("own", own).set("iter", iterations);
+    session.send(dpp::chirp(&chirp))?;
+    Ok(uri)
+}
+
+/// Listen for one device's announcement and configure it.
+fn start_rescue(session: &mut Session, rescue: &Rescue) -> Result<(), String> {
+    let (conf, credential, ssid) = network(&rescue.network)?;
+
+    session.prepare_configurator().map_err(|e| e.to_string())?;
+
+    // The peer's identity first: the daemon matches an announcement's hash
+    // against the bootstraps it holds, and without this one there is
+    // nothing to match. It still raises DPP-CHIRP-RX for the announcement
+    // it then ignores, which is the only sign it was heard at all
+    session
+        .send(dpp::qr_code(&rescue.peer_uri))
+        .map_err(|_| "that does not look like a DPP URI".to_owned())?;
+
+    let configurator = session
+        .send(dpp::configurator_add(&Params::new()))
+        .map_err(|e| e.to_string())?;
+
+    // Then the configuration, and only then the listen.
+    //
+    // `wpas_dpp_rx_presence_announcement` takes the Configurator role by
+    // itself and calls `dpp_set_configurator` with whatever this variable
+    // holds. A *malformed* value fails there and the exchange is torn down
+    // with `dpp_auth_deinit` and no event at all. An *unset* one passes
+    // that check and fails later instead, when the peer asks: "No
+    // configuration available for Enrollee(sta) - reject configuration
+    // request". Neither is reported as a refused command, which is why the
+    // order here is worth stating
+    let params = Params::new()
+        .network(conf, &ssid, credential)
+        .map_err(|_| "the SSID and the secret must both be non-empty".to_owned())?
+        .set("configurator", configurator);
+    session
+        .set_configurator_params(dpp::configurator_params_variable(&params))
+        .map_err(|e| e.to_string())?;
+
+    session.listen(rescue.freq).map_err(|e| e.to_string())
+}
+
+/// The frequency as an operating class the URI can name.
+fn operating_channel(frequency: u32) -> Result<OperatingChannel, Error> {
+    OperatingChannel::try_from(frequency).map_err(|_| Error::Refused {
+        command: format!("chan for {frequency} MHz"),
+        reply: "no global operating class".to_owned(),
+    })
 }
 
 /// Publish a bootstrapping key and listen: the QR half of the Enrollee.
@@ -181,10 +344,7 @@ fn start_qr(session: &mut Session, frequency: u32) -> Result<String, Error> {
     // A frequency with no operating class cannot be named in the URI, and a
     // peer comes to the channel the URI names — so this is refused here
     // rather than rounded to a neighbour the peer will never visit
-    let channel = OperatingChannel::try_from(frequency).map_err(|_| Error::Refused {
-        command: format!("chan for {frequency} MHz"),
-        reply: "no global operating class".to_owned(),
-    })?;
+    let channel = operating_channel(frequency)?;
 
     let bootstrap = Params::new()
         .set("type", "qrcode")
@@ -212,21 +372,24 @@ fn start_pkex_enrollee(session: &mut Session, code: &str) -> Result<(), Error> {
     session.listen(PKEX_FREQUENCY)
 }
 
-/// Offer a network to whichever device is showing the code.
-fn start_configurator(session: &mut Session, configure: &Configure) -> Result<(), String> {
-    let ssid = match configure.hex {
+/// The network to hand over, as the three values a Configurator states.
+///
+/// SAE derives its key from the passphrase, so a passphrase serves both
+/// WPA2 and WPA3 and a device given one uses whichever the access point
+/// offers. A derived key can only ever serve WPA2 - there is nothing for
+/// SAE to derive from - so offering SAE with one would advertise something
+/// the device cannot do.
+fn network(network: &Network) -> Result<(DppConf, Credential<'_>, Ssid), String> {
+    let ssid = match network.hex {
         true => {
-            let bytes = hex_bytes(&configure.ssid)?;
+            let bytes = hex_bytes(&network.ssid)?;
             Ssid::try_from(bytes.as_slice()).map_err(|_| "the SSID is too long".to_owned())?
         }
-        false => Ssid::try_from(configure.ssid.as_bytes())
+        false => Ssid::try_from(network.ssid.as_bytes())
             .map_err(|_| "the SSID is too long".to_owned())?,
     };
 
-    // SAE derives its key from the passphrase, so a passphrase serves both
-    // WPA2 and WPA3 and a device given one uses whichever the access point
-    // offers. A derived key can only ever serve WPA2
-    let (conf, credential) = match (&configure.passphrase, &configure.psk) {
+    let (conf, credential) = match (&network.passphrase, &network.psk) {
         (Some(pass), None) => (DppConf::StaPskSae, Credential::Passphrase(pass)),
         (None, Some(psk)) => (
             DppConf::StaPsk,
@@ -234,6 +397,12 @@ fn start_configurator(session: &mut Session, configure: &Configure) -> Result<()
         ),
         _ => return Err("give exactly one of --passphrase and --psk".to_owned()),
     };
+    Ok((conf, credential, ssid))
+}
+
+/// Offer a network to whichever device is showing the code.
+fn start_configurator(session: &mut Session, configure: &Configure) -> Result<(), String> {
+    let (conf, credential, ssid) = network(&configure.network)?;
 
     session.prepare_configurator().map_err(|e| e.to_string())?;
 
