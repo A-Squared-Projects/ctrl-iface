@@ -181,6 +181,9 @@ struct Network {
     psk: Option<String>,
 }
 
+/// Both success outcomes exit 0: a device that handed its network over
+/// did its job whether or not the other side acknowledged, and calling
+/// that a failure is what makes a working onboarding look broken.
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -197,6 +200,10 @@ fn main() -> ExitCode {
     }
 }
 
+/// Start the role, then watch until the exchange settles.
+///
+/// Every role is the same two steps, because a DPP session is a setup
+/// followed by a sequence of events - the commands are the small part.
 fn run(cli: Cli) -> Result<Outcome, String> {
     let patience = Duration::from_secs(cli.patience);
     let mut session = Session::open(

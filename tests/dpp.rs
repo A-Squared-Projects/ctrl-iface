@@ -223,3 +223,45 @@ fn an_id_still_names_one_of_them() {
         "DPP_BOOTSTRAP_REMOVE 7"
     );
 }
+
+#[test]
+fn a_credential_is_not_printed_by_debugging_it() {
+    // These types exist to carry a secret. A derived Debug would put one
+    // wherever a caller logged a struct that happens to hold it, and the
+    // whole point of passing a passphrase through the control interface is
+    // that it goes to the daemon and nowhere else
+    let psk = Psk::try_from("a".repeat(64).as_str()).unwrap();
+    assert_eq!(format!("{psk:?}"), "Psk(<redacted>)");
+    assert_eq!(
+        psk.to_string(),
+        "a".repeat(64),
+        "the wire form is unchanged"
+    );
+
+    assert_eq!(
+        format!("{:?}", Credential::Passphrase("hunter2hunter2")),
+        "Passphrase(<redacted>)"
+    );
+
+    let ssid = Ssid::try_from(&b"home"[..]).unwrap();
+    let params = Params::new()
+        .set("peer", 3)
+        .network(
+            DppConf::StaPskSae,
+            &ssid,
+            Credential::Passphrase("hunter2hunter2"),
+        )
+        .unwrap();
+    let printed = format!("{params:?}");
+    assert!(
+        !printed.contains(&hex_field("hunter2hunter2").unwrap()),
+        "{printed}"
+    );
+    assert!(printed.contains("pass=<redacted>"), "{printed}");
+    // the keys are still there, or it would be no use for debugging
+    assert!(printed.contains("peer=3") && printed.contains("conf=sta-psk-sae"));
+    // and the wire form still carries it
+    assert!(params
+        .as_str()
+        .contains(&hex_field("hunter2hunter2").unwrap()));
+}

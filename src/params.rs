@@ -11,9 +11,39 @@
 
 use core::fmt;
 
+/// The parameter names this crate writes a secret under.
+///
+/// `Params::network` writes `pass` or `psk`, the NAN builders write
+/// `nd_pmk` and `pmk`, and `dpp::pkex_add` appends `code`. A caller who
+/// invents a name of their own for a secret is on their own, which is
+/// stated rather than guessed at by pattern.
+const SECRETS: [&str; 5] = ["pass", "psk", "nd_pmk", "pmk", "code"];
+
 /// A `key=value` parameter string.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `Debug` shows the keys and hides the values of the parameters this
+/// crate carries secrets in - a `Params` built for a DPP configuration
+/// holds a passphrase, and a caller logging the struct that holds it
+/// should not thereby log the network's key. `Display` and
+/// [`Params::as_str`] give the whole string, because that is what goes on
+/// the wire.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Params(String);
+
+impl fmt::Debug for Params {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut list = f.debug_list();
+        for token in self.0.split(' ').filter(|token| !token.is_empty()) {
+            match token.split_once('=') {
+                Some((key, _)) if SECRETS.contains(&key) => {
+                    list.entry(&format_args!("{key}=<redacted>"))
+                }
+                _ => list.entry(&format_args!("{token}")),
+            };
+        }
+        list.finish()
+    }
+}
 
 impl Params {
     /// No parameters.

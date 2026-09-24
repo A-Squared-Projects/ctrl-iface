@@ -404,3 +404,28 @@ fn a_double_space_after_the_name_is_not_a_field() {
     assert_eq!(event.variables().get("id"), Some("7"));
     assert_eq!(event.variables().iter().count(), 1);
 }
+
+#[test]
+fn a_buffer_never_prints_what_it_holds() {
+    // The bytes are the daemon's last reply - a GET_NETWORK psk, a DPP
+    // configuration - so a caller logging a struct that happens to hold a
+    // Buf would put a credential in its log. The length is the useful part
+    // and the only part
+    let mut buf = Buf::new();
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![("GET_NETWORK 0 psk", "\"hunter2hunter2\"\n")]),
+    )
+    .unwrap();
+    let mut client = ctrl_iface::Client::builder()
+        .timeout(std::time::Duration::from_millis(500))
+        .open_path(fake.path())
+        .expect("connect to the fake");
+    let _ = client
+        .get_network(ctrl_iface::NetworkId(0), "psk", &mut buf)
+        .unwrap();
+
+    let printed = format!("{buf:?}");
+    assert!(!printed.contains("hunter2"), "{printed}");
+    assert!(printed.starts_with("Buf {"), "{printed}");
+}

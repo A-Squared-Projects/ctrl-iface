@@ -84,8 +84,21 @@ pub struct Empty;
 /// interchangeable. SAE derives its key from the password, so a passphrase
 /// can serve WPA2 and WPA3 while a derived key can only ever serve WPA2 - and
 /// only the passphrase is hex-encoded, the key being hex already.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Psk([u8; 64]);
+
+impl fmt::Debug for Psk {
+    /// Never the key.
+    ///
+    /// This type exists to carry a secret, so a derived `Debug` would put
+    /// one wherever a caller logged a struct that holds it. [`Display`]
+    /// still gives the value, because that is what goes on the wire.
+    ///
+    /// [`Display`]: fmt::Display
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Psk(<redacted>)")
+    }
+}
 
 /// A value offered as a raw key that is not one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -118,12 +131,22 @@ impl fmt::Display for Psk {
 /// is right: supplying both, neither, or a key where a passphrase belongs is
 /// the mistake this prevents - and in the Python this crate follows, it could
 /// only be caught at run time.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum Credential<'a> {
     /// A passphrase, hex-encoded on the way out.
     Passphrase(&'a str),
     /// A derived 256-bit key, already hex.
     Psk(Psk),
+}
+
+impl fmt::Debug for Credential<'_> {
+    /// Which kind, never which value. Both variants are secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Credential::Passphrase(_) => f.write_str("Passphrase(<redacted>)"),
+            Credential::Psk(_) => f.write_str("Psk(<redacted>)"),
+        }
+    }
 }
 
 /// Hex-encode a value the way DPP carries SSIDs and passphrases.

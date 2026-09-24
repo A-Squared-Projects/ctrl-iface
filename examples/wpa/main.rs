@@ -202,6 +202,7 @@ struct Join {
     verbose: bool,
 }
 
+/// Exit 1 on any refusal, with the daemon's own words on stderr.
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -245,6 +246,7 @@ fn open(cli: &Cli) -> Result<(Client, Attached, Buf, Buf), Error> {
     Ok((commands, monitor, buf, events))
 }
 
+/// Open both connections and dispatch the subcommand.
 fn run(cli: Cli) -> Result<(), String> {
     let (mut wpa, mut monitor, mut buf, mut events) =
         open(&cli).map_err(|error| error.to_string())?;
@@ -279,6 +281,11 @@ fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
+/// Scan, then print what is on air, strongest first.
+///
+/// The scan is watched rather than slept through: `CTRL-EVENT-SCAN-RESULTS`
+/// is the only thing that says the table has been refreshed, and a fixed
+/// wait is either too short on a busy radio or wasted on a quiet one.
 fn scan(
     wpa: &mut Client,
     monitor: &mut Attached,
@@ -337,6 +344,8 @@ fn trigger_scan(
     Ok(())
 }
 
+/// Print the scan table as a person reads it: strongest first, the
+/// security each AP offers, and the SSID rendered safely.
 fn report(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
     let results = wpa.scan_results(buf).map_err(|error| error.to_string())?;
 
@@ -504,6 +513,10 @@ fn save_config(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
     }
 }
 
+/// Turn a refused join into a sentence that says what to do about it.
+///
+/// The daemon answers `FAIL` and nothing else, so everything useful here
+/// comes from what was asked rather than from what came back.
 fn describe_refusal(refused: plan::Refused) -> String {
     match refused {
         plan::Refused::SecretRequired => String::from("this network needs --passphrase"),
@@ -695,6 +708,11 @@ fn associated_to(wpa: &mut Client, buf: &mut Buf, ssid: Ssid) -> Result<bool, St
     Ok(status.ssid().map_err(|error| error.to_string())? == Some(ssid))
 }
 
+/// Remove every network with this name, and optionally persist that.
+///
+/// Every one, not the first: a device onboarded more than once carries
+/// several blocks for one SSID, and leaving the others behind means the
+/// daemon can still associate with what was meant to be forgotten.
 fn forget(wpa: &mut Client, buf: &mut Buf, ssid: Ssid, save: bool) -> Result<(), String> {
     let Some(id) = existing(wpa, buf, &ssid)? else {
         return Err(format!("no network configured for {}", show(&ssid)));
@@ -711,6 +729,7 @@ fn forget(wpa: &mut Client, buf: &mut Buf, ssid: Ssid, save: bool) -> Result<(),
     }
 }
 
+/// Print what the daemon says about the current association.
 fn status(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
     {
         let status = wpa.status(buf).map_err(|error| error.to_string())?;
@@ -762,6 +781,11 @@ fn status(wpa: &mut Client, buf: &mut Buf) -> Result<(), String> {
     Ok(())
 }
 
+/// Print events as they arrive, until interrupted.
+///
+/// The attached connection receives whatever the daemon sends, including
+/// its log where the priority allows - so a line here is not necessarily
+/// an event.
 fn watch(monitor: &mut Attached, events: &mut Buf) -> Result<(), String> {
     println!("watching for events; interrupt to stop");
     loop {

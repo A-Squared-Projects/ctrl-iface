@@ -10,6 +10,7 @@
 //! handling can later be driven by an async transport without touching it.
 
 use crate::error::{Error, Result};
+use core::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixDatagram;
@@ -52,6 +53,21 @@ pub fn interface_path(ifname: &str, ctrl_dir: &str) -> PathBuf {
 pub struct Buf {
     bytes: Vec<u8>,
     len: usize,
+}
+
+impl fmt::Debug for Buf {
+    /// How much is held, never what is in it.
+    ///
+    /// A derived `Debug` would print 64 KiB of bytes, and those bytes are
+    /// the daemon's last reply - a `GET_NETWORK psk`, a DPP configuration -
+    /// so a caller logging a struct that happens to hold one would put a
+    /// credential in its log.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Buf")
+            .field("len", &self.len)
+            .field("capacity", &self.bytes.len())
+            .finish()
+    }
 }
 
 impl Default for Buf {

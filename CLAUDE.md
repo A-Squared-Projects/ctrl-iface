@@ -220,6 +220,19 @@ establish, not the function they call.
 daemon agrees. Only the station path (scan, status, join, SAE, wrong
 passphrase) has met real hardware.
 
+## Secrets
+
+A passphrase, a PSK and a DPP configuration all travel through this crate,
+and the one place they can leak without anyone deciding to log them is
+`Debug`. `Psk` and `Credential` print `<redacted>`, `Params` hides the
+values of the names in its `SECRETS` list, and `Buf` prints its length and
+never its bytes — the bytes being the daemon's last reply, which may be a
+`GET_NETWORK psk`. `Display` and `as_str` are unaffected: those are the
+wire form and the whole point.
+
+Adding a parameter that carries a secret means adding its name to
+`SECRETS`. Nothing infers it from the value.
+
 ## Excluded on purpose
 
 - **`CONFIG_TESTING_OPTIONS`** — 47 verbs across both daemons (33 in

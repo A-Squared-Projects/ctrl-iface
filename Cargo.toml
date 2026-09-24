@@ -12,6 +12,9 @@ license = "MIT"
 readme = "README.md"
 keywords = ["wpa_supplicant", "hostapd", "wifi", "ctrl_iface", "wpa_cli"]
 categories = ["network-programming", "os::unix-apis"]
+# Build and contributor machinery, which a published crate has no use for.
+# `cargo package --list` is how to see what a consumer actually gets.
+exclude = [".github/", ".gitignore", ".cargo/"]
 
 [dependencies]
 thiserror = "2"

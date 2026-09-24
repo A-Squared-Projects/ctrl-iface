@@ -293,6 +293,13 @@ impl core::hash::Hash for Ssid {
 /// The printf-escaped rendering of an SSID - see [`Ssid::escaped`].
 pub struct Escaped<'a>(&'a [u8]);
 
+impl fmt::Debug for Escaped<'_> {
+    /// The escaped form in quotes, which is what it is for.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\"{self}\"")
+    }
+}
+
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for &byte in self.0 {
