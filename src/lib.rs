@@ -110,7 +110,7 @@ pub use command::{
     AddInterface, Command, FreqRange, Frequencies, InterfaceKind, MacRandScan, Reply, Role,
     ScanResults, Scans, SignalMonitor,
 };
-pub use dpp::{Credential, DppConf, DppTx, DppTxStatus, OperatingChannel, Psk};
+pub use dpp::{Credential, DppConf, OperatingChannel, Psk};
 pub use hostapd::Hostapd;
 pub use interworking::{Element, HomeRealm, Range};
 pub use params::Params;

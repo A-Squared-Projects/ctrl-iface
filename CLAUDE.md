@@ -175,8 +175,11 @@ either.
   separators and the no-parameters case right, and the order it emits is
   the order it is called in, which is what the parser-mandated orderings
   need.
-- `event/views.rs` — one typed view per event whose payload is nothing but
-  `key=value` pairs, 88 of them, declared through the `views!` macro. The
+- `event/views.rs` — a typed view per event that carries anything worth
+  reading: `views!` for the ones written as `key=value` pairs, `listed!` for
+  the ones written as an unnamed list, and enums where a leading keyword
+  picks the shape. `View::from_payload` takes the raw payload rather than
+  its variables, because position is the contract for half of them. The
   field lists come from a sweep of every `wpa_msg*` site with the
   `wpa_ctrl.h` macros resolved: an event's format string usually *begins*
   with one, so reading the literals alone finds nothing, and the name is

@@ -18,7 +18,7 @@
 //! is the honest answer for those.
 
 use crate::error::ParseError;
-use crate::event::{Variables, View};
+use crate::event::{Fields, Variables, View};
 use crate::ssid::Ssid;
 
 /// One accessor, in the spelling its kind calls for.
@@ -69,6 +69,95 @@ macro_rules! view_field {
         pub fn $name(&self) -> bool {
             self.0.has($key)
         }
+    };
+}
+
+/// One accessor over a token read by position.
+macro_rules! field_at {
+    ($(#[$meta:meta])* $name:ident, text, $index:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Option<&'a str> {
+            self.0.get($index)
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, num($ty:ty), $index:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Option<$ty> {
+            self.0.get($index).and_then(|value| value.parse().ok())
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, hex($ty:ty), $index:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Option<$ty> {
+            let value = self.0.get($index)?;
+            let digits = value.strip_prefix("0x").unwrap_or(value);
+            <$ty>::from_str_radix(digits, 16).ok()
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, ssid, $index:literal) => {
+        $(#[$meta])*
+        pub fn $name(&self) -> Result<Option<Ssid>, ParseError> {
+            self.0
+                .get($index)
+                .map(|value| {
+                    Ssid::from_printf(value).map_err(|source| ParseError::Ssid {
+                        key: stringify!($name).to_owned(),
+                        source,
+                    })
+                })
+                .transpose()
+        }
+    };
+}
+
+/// Emit a view per event whose payload is a list rather than pairs.
+///
+/// Position *is* the contract for these: the daemon writes the tokens in
+/// one order and names none of them, so a field is the nth token and a
+/// reader that counted wrong gets another field's value rather than an
+/// error. The index is written out for that reason - it is the whole of
+/// what the daemon promised.
+macro_rules! listed {
+    ($(
+        $(#[$meta:meta])*
+        $type:ident($wire:literal) {
+            $(
+                $(#[$field:meta])*
+                $name:ident: $kind:ident $(($ty:ty))? = $index:literal,
+            )*
+        }
+    )*) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $type<'a>(Fields<'a>);
+
+            impl<'a> View<'a> for $type<'a> {
+                const NAME: &'static str = $wire;
+
+                fn from_payload(payload: &'a str) -> Self {
+                    $type(Fields(payload))
+                }
+            }
+
+            impl<'a> $type<'a> {
+                /// The payload's tokens, for one this view does not name.
+                pub fn fields(&self) -> Fields<'a> {
+                    self.0
+                }
+
+                /// Whatever pairs the payload carries after its listed
+                /// tokens. Empty for most of these events; the few that
+                /// append optional fields name them here.
+                pub fn variables(&self) -> Variables<'a> {
+                    Variables(self.0.as_str())
+                }
+
+                $(
+                    field_at!($(#[$field])* $name, $kind $(($ty))?, $index);
+                )*
+            }
+        )*
     };
 }
 
@@ -128,8 +217,8 @@ macro_rules! views {
             impl<'a> View<'a> for $type<'a> {
                 const NAME: &'static str = $wire;
 
-                fn from_variables(variables: Variables<'a>) -> Self {
-                    $type(variables)
+                fn from_payload(payload: &'a str) -> Self {
+                    $type(Variables(payload))
                 }
             }
         )*
@@ -527,7 +616,12 @@ views! {
         ignore: text = "ignore",
     }
 
-    /// `DPP-TX`: a DPP frame went out.
+        /// `DPP-TX`: a DPP frame went out.
+    ///
+    /// `dst` names the peer - the address a monitor keys an exchange on -
+    /// and `type` is the frame number in DPP's public-action vocabulary: 11
+    /// a Configuration Result, 12 a Connection Status, 18 a PKEX Exchange
+    /// Request.
     DppTx("DPP-TX") {
         /// Who it went to.
         dst: text = "dst",
@@ -540,12 +634,15 @@ views! {
     }
 
     /// `DPP-TX-STATUS`: what became of a frame sent earlier.
+    ///
+    /// See [`DppTxStatus::acknowledged`] for the question most callers are
+    /// actually asking.
     DppTxStatus("DPP-TX-STATUS") {
         /// Who it was for.
         dst: text = "dst",
         /// On what frequency, in MHz.
         freq: num(u32) = "freq",
-        /// Whether it was acknowledged - `SUCCESS` or `failed`.
+        /// `SUCCESS`, `no-ACK` or `FAILED`, as the daemon spells them.
         result: text = "result",
     }
 
@@ -1530,7 +1627,8 @@ pub enum Dfs<'a, E: DfsEvent> {
 impl<'a, E: DfsEvent> View<'a> for Dfs<'a, E> {
     const NAME: &'static str = E::NAME;
 
-    fn from_variables(variables: Variables<'a>) -> Self {
+    fn from_payload(payload: &'a str) -> Self {
+        let variables = Variables(payload);
         match variables.as_str().trim_start().starts_with(OUT_OF_RANGE) {
             true => Dfs::OutOfRange {
                 freq: variables.get("freq").and_then(|value| value.parse().ok()),
@@ -1656,7 +1754,8 @@ pub enum DscpPolicy<'a> {
 impl<'a> View<'a> for DscpPolicy<'a> {
     const NAME: &'static str = "CTRL-EVENT-DSCP-POLICY";
 
-    fn from_variables(variables: Variables<'a>) -> Self {
+    fn from_payload(payload: &'a str) -> Self {
+        let variables = Variables(payload);
         let rest = variables.as_str().trim();
         match variables.keyword() {
             Some("add") => DscpPolicy::Add(DscpAdd::from(variables)),
@@ -1703,7 +1802,8 @@ pub enum DppConnStatusResult<'a> {
 impl<'a> View<'a> for DppConnStatusResult<'a> {
     const NAME: &'static str = "DPP-CONN-STATUS-RESULT";
 
-    fn from_variables(variables: Variables<'a>) -> Self {
+    fn from_payload(payload: &'a str) -> Self {
+        let variables = Variables(payload);
         match variables.as_str().trim() {
             "timeout" => DppConnStatusResult::Timeout,
             _ => DppConnStatusResult::Reported {
@@ -1713,4 +1813,609 @@ impl<'a> View<'a> for DppConnStatusResult<'a> {
             },
         }
     }
+}
+
+impl DppTxStatus<'_> {
+    /// True where the peer acknowledged the frame.
+    ///
+    /// The question `result` is usually asked to answer, and the daemon
+    /// spells the yes as `SUCCESS`.
+    pub fn acknowledged(&self) -> bool {
+        self.result() == Some("SUCCESS")
+    }
+}
+
+listed! {
+    /// `CTRL-EVENT-NETWORK-ADDED`: a network was configured.
+    NetworkAdded("CTRL-EVENT-NETWORK-ADDED") {
+        /// The network id, as `LIST_NETWORKS` spells it.
+        id: num(u32) = 0,
+    }
+
+    /// `CTRL-EVENT-NETWORK-REMOVED`: a network was forgotten.
+    NetworkRemoved("CTRL-EVENT-NETWORK-REMOVED") {
+        /// The network id it had.
+        id: num(u32) = 0,
+    }
+
+    /// `CRED-ADDED`: a Hotspot 2.0 credential was configured.
+    CredAdded("CRED-ADDED") {
+        /// The credential id, as `LIST_CREDS` spells it.
+        id: num(u32) = 0,
+    }
+
+    /// `CRED-REMOVED`: one was forgotten.
+    CredRemoved("CRED-REMOVED") {
+        /// The credential id it had.
+        id: num(u32) = 0,
+    }
+
+    /// `CRED-MODIFIED`: a field of one was set.
+    CredModified("CRED-MODIFIED") {
+        /// The credential.
+        id: num(u32) = 0,
+        /// Which field.
+        field: text = 1,
+    }
+
+    /// `CTRL-EVENT-EAP-NOTIFICATION`: the server sent a notification.
+    EapNotification("CTRL-EVENT-EAP-NOTIFICATION") {
+        /// The text it sent. A single token only where it has no spaces -
+        /// [`EapNotification::fields`] has the whole payload.
+        message: text = 0,
+    }
+
+    /// `CTRL-EVENT-T2LM-UPDATE`: the traffic-to-link mapping changed.
+    T2lmUpdate("CTRL-EVENT-T2LM-UPDATE") {
+        /// The mapping, as the daemon prints it.
+        mapping: text = 0,
+    }
+
+    /// `EAP-ERROR-CODE`: the server reported an error code.
+    EapErrorCode("EAP-ERROR-CODE") {
+        /// The code.
+        code: num(i32) = 0,
+    }
+
+    /// `EXT-RADIO-WORK-START`: an external radio work item began.
+    ExtRadioWorkStart("EXT-RADIO-WORK-START") {
+        /// The work item's id, as `RADIO_WORK add` returned it.
+        id: num(u32) = 0,
+    }
+
+    /// `EXT-RADIO-WORK-TIMEOUT`: one ran past its timeout.
+    ExtRadioWorkTimeout("EXT-RADIO-WORK-TIMEOUT") {
+        /// The work item's id.
+        id: num(u32) = 0,
+    }
+
+    /// `MESH-GROUP-REMOVED`: a mesh interface left.
+    MeshGroupRemoved("MESH-GROUP-REMOVED") {
+        /// The interface.
+        ifname: text = 0,
+    }
+
+    /// `P2P-INVITATION-RESULT`: what came of an invitation.
+    P2pInvitationResult("P2P-INVITATION-RESULT") {
+        /// `status=<n>` as one token - the daemon writes the pair itself,
+        /// so [`P2pInvitationResult::variables`] reads it as a field too.
+        status: text = 0,
+    }
+
+    /// `HS20-T-C-ACCEPTANCE`: the network wants terms and conditions
+    /// accepted.
+    Hs20TcAcceptance("HS20-T-C-ACCEPTANCE") {
+        /// The URL to send the user to.
+        url: text = 0,
+    }
+
+    /// `WPS-ER-AP-REMOVE`: an external registrar lost sight of an AP.
+    WpsErApRemove("WPS-ER-AP-REMOVE") {
+        /// The AP's UUID.
+        uuid: text = 0,
+    }
+
+    /// `DPP-CONFIGURATOR-ID`: a configurator was created.
+    DppConfiguratorId("DPP-CONFIGURATOR-ID") {
+        /// Its id, for the commands that take one.
+        id: num(u32) = 0,
+    }
+
+    /// `DPP-NETWORK-ID`: configuration produced a network.
+    DppNetworkId("DPP-NETWORK-ID") {
+        /// The network id, as `LIST_NETWORKS` spells it.
+        id: num(u32) = 0,
+    }
+
+    /// `DPP-ENROLLEE-CAPABILITY`: what role the enrollee asked for.
+    DppEnrolleeCapability("DPP-ENROLLEE-CAPABILITY") {
+        /// The capability value.
+        capability: num(u8) = 0,
+    }
+
+    /// `DPP-CONFOBJ-SSID-CHARSET`: how to read the configuration object's
+    /// SSID.
+    DppConfobjSsidCharset("DPP-CONFOBJ-SSID-CHARSET") {
+        /// The IANA character set number.
+        charset: num(u32) = 0,
+    }
+
+    /// `DPP-CONFOBJ-SSID`: the network name a configuration object names.
+    DppConfobjSsid("DPP-CONFOBJ-SSID") {
+        /// The name, printf-escaping undone.
+        ssid: ssid = 0,
+    }
+
+    /// `DPP-CONFOBJ-PASS`: its passphrase.
+    DppConfobjPass("DPP-CONFOBJ-PASS") {
+        /// The passphrase, hex-encoded.
+        passphrase: text = 0,
+    }
+
+    /// `DPP-CONFOBJ-PSK`: its pre-shared key.
+    DppConfobjPsk("DPP-CONFOBJ-PSK") {
+        /// The key, hex-encoded.
+        psk: text = 0,
+    }
+
+    /// `DPP-CONFOBJ-AKM`: the key management it names.
+    DppConfobjAkm("DPP-CONFOBJ-AKM") {
+        /// The AKM, as DPP spells it.
+        akm: text = 0,
+    }
+
+    /// `DPP-CONFOBJ-IDPASS`: the identity and password for a
+    /// username-and-password configuration.
+    DppConfobjIdpass("DPP-CONFOBJ-IDPASS") {
+        /// Both, hex-encoded.
+        idpass: text = 0,
+    }
+
+    /// `DPP-CONNECTOR`: the connector a configuration object carries.
+    DppConnector("DPP-CONNECTOR") {
+        /// The connector, base64.
+        connector: text = 0,
+    }
+
+    /// `DPP-C-SIGN-KEY`: the configurator's signing key.
+    DppCSignKey("DPP-C-SIGN-KEY") {
+        /// The key, hex-encoded.
+        key: text = 0,
+    }
+
+    /// `DPP-PP-KEY`: the privacy protection key.
+    DppPpKey("DPP-PP-KEY") {
+        /// The key, hex-encoded.
+        key: text = 0,
+    }
+
+    /// `DPP-CACERT`: a CA certificate for an enterprise configuration.
+    DppCacert("DPP-CACERT") {
+        /// The certificate, base64.
+        certificate: text = 0,
+    }
+
+    /// `DPP-CERTBAG`: the certificate bag for one.
+    DppCertbag("DPP-CERTBAG") {
+        /// The bag, base64.
+        certbag: text = 0,
+    }
+
+    /// `DPP-MUD-URL`: the enrollee's MUD URL.
+    DppMudUrl("DPP-MUD-URL") {
+        /// The URL.
+        url: text = 0,
+    }
+
+    /// `DPP-SERVER-NAME`: the server name an enterprise configuration
+    /// expects.
+    DppServerName("DPP-SERVER-NAME") {
+        /// The name.
+        name: text = 0,
+    }
+
+    /// `DPP-BAND-SUPPORT`: the bands the peer says it has.
+    DppBandSupport("DPP-BAND-SUPPORT") {
+        /// The operating classes, comma-separated.
+        op_classes: text = 0,
+    }
+
+    /// `DPP-RESPONSE-PENDING`: the responder is not ready yet.
+    DppResponsePending("DPP-RESPONSE-PENDING") {
+        /// The bootstrapping key hash it is waiting on.
+        hash: text = 0,
+    }
+
+    /// `DPP-SCAN-PEER-QR-CODE`: the peer's QR code needs scanning.
+    DppScanPeerQrCode("DPP-SCAN-PEER-QR-CODE") {
+        /// The bootstrapping key hash to look for.
+        hash: text = 0,
+    }
+
+    /// `DPP-NET-ACCESS-KEY`: the network access key for a configuration.
+    DppNetAccessKey("DPP-NET-ACCESS-KEY") {
+        /// The key, hex-encoded.
+        key: text = 0,
+        /// When it expires, as seconds since the epoch, where the
+        /// configuration set a lifetime.
+        expiry: num(u64) = 1,
+    }
+
+    /// `CTRL-EVENT-BSS-ADDED`: a BSS entered the scan table.
+    BssAdded("CTRL-EVENT-BSS-ADDED") {
+        /// Its index in the table, which `BSS <n>` takes.
+        id: num(u32) = 0,
+        /// Its BSSID.
+        bssid: text = 1,
+    }
+
+    /// `CTRL-EVENT-BSS-REMOVED`: one aged out of it.
+    BssRemoved("CTRL-EVENT-BSS-REMOVED") {
+        /// The index it had.
+        id: num(u32) = 0,
+        /// Its BSSID.
+        bssid: text = 1,
+    }
+
+    /// `PMKSA-CACHE-ADDED`: an entry entered the PMKSA cache.
+    PmksaCacheAdded("PMKSA-CACHE-ADDED") {
+        /// The AP it is for.
+        bssid: text = 0,
+        /// The network it belongs to.
+        network_id: num(i32) = 1,
+    }
+
+    /// `PMKSA-CACHE-REMOVED`: one left it.
+    PmksaCacheRemoved("PMKSA-CACHE-REMOVED") {
+        /// The AP it was for.
+        bssid: text = 0,
+        /// The network it belonged to.
+        network_id: num(i32) = 1,
+    }
+
+    /// `STA-OPMODE-N_SS-CHANGED`: a station changed its spatial streams.
+    StaOpmodeNSsChanged("STA-OPMODE-N_SS-CHANGED") {
+        /// The station.
+        address: text = 0,
+        /// How many now.
+        streams: num(u8) = 1,
+    }
+
+    /// `STA-OPMODE-MAX-BW-CHANGED`: a station changed its bandwidth.
+    StaOpmodeMaxBwChanged("STA-OPMODE-MAX-BW-CHANGED") {
+        /// The station.
+        address: text = 0,
+        /// The new bandwidth, as the daemon spells it.
+        bandwidth: text = 1,
+    }
+
+    /// `STA-OPMODE-SMPS-MODE-CHANGED`: a station changed its spatial
+    /// multiplexing power save mode.
+    StaOpmodeSmpsModeChanged("STA-OPMODE-SMPS-MODE-CHANGED") {
+        /// The station.
+        address: text = 0,
+        /// The new mode, as the daemon spells it.
+        mode: text = 1,
+    }
+
+    /// `WFA-GEN-CAPAB`: a station's Wi-Fi Alliance generational capability.
+    WfaGenCapab("WFA-GEN-CAPAB") {
+        /// The station.
+        address: text = 0,
+        /// The capability, as the daemon spells it.
+        capability: text = 1,
+    }
+
+    /// `WPS-REG-SUCCESS`: the registrar provisioned an enrollee.
+    WpsRegSuccess("WPS-REG-SUCCESS") {
+        /// The enrollee.
+        address: text = 0,
+        /// Its UUID.
+        uuid: text = 1,
+    }
+
+    /// `WPS-ER-ENROLLEE-REMOVE`: an external registrar lost sight of an
+    /// enrollee.
+    WpsErEnrolleeRemove("WPS-ER-ENROLLEE-REMOVE") {
+        /// Its UUID. Written first here, unlike `WPS-REG-SUCCESS`.
+        uuid: text = 0,
+        /// The enrollee.
+        address: text = 1,
+    }
+
+    /// `RX-VENUE-URL`: one of the venue URLs an AP advertises.
+    RxVenueUrl("RX-VENUE-URL") {
+        /// Which one, counting from 1.
+        number: num(u32) = 0,
+        /// The URL.
+        url: text = 1,
+    }
+
+    /// `COLOC-INTF-REQ`: an AP asked for a co-located interference report.
+    ColocIntfReq("COLOC-INTF-REQ") {
+        /// The dialog token to answer with.
+        dialog_token: num(u32) = 0,
+        /// How long automatic reporting should run, in seconds.
+        auto_report: num(u32) = 1,
+        /// The timeout for it.
+        timeout: num(u32) = 2,
+    }
+
+    /// `COLOC-INTF-REPORT`: a station's report came back.
+    ColocIntfReport("COLOC-INTF-REPORT") {
+        /// The station.
+        address: text = 0,
+        /// The dialog token it answers.
+        dialog_token: num(i32) = 1,
+        /// The report elements, hex-encoded.
+        elements: text = 2,
+    }
+
+    /// `BEACON-RESP-RX`: a beacon measurement report arrived.
+    BeaconRespRx("BEACON-RESP-RX") {
+        /// The station that measured.
+        address: text = 0,
+        /// The dialog token it answers.
+        dialog_token: num(u32) = 1,
+        /// The report mode, hex.
+        report_mode: hex(u8) = 2,
+        /// The report itself, hex-encoded.
+        report: text = 3,
+    }
+
+    /// `LINK-MSR-RESP-RX`: a link measurement report arrived.
+    LinkMsrRespRx("LINK-MSR-RESP-RX") {
+        /// The station that measured.
+        address: text = 0,
+        /// The dialog token it answers.
+        dialog_token: num(u32) = 1,
+        /// The report, hex-encoded.
+        report: text = 2,
+    }
+
+    /// `DPP-RELAY-NEEDS-CONTROLLER`: a relay has no controller for a peer.
+    DppRelayNeedsController("DPP-RELAY-NEEDS-CONTROLLER") {
+        /// The peer.
+        address: text = 0,
+        /// The frequency it was heard on, in MHz.
+        freq: num(u32) = 1,
+    }
+
+    /// `ESS-DISASSOC-IMMINENT`: the whole ESS is going away.
+    EssDisassocImminent("ESS-DISASSOC-IMMINENT") {
+        /// The reason code.
+        reason: num(i32) = 0,
+        /// How long until it does, in TBTTs.
+        duration: num(u32) = 1,
+        /// A URL explaining why.
+        url: text = 2,
+    }
+
+    /// `HS20-DEAUTH-IMMINENT-NOTICE`: the AP is about to deauthenticate.
+    Hs20DeauthImminentNotice("HS20-DEAUTH-IMMINENT-NOTICE") {
+        /// 0 for this BSS, 1 for the whole ESS.
+        code: num(u8) = 0,
+        /// How long the block lasts, in minutes.
+        reauth_delay: num(u32) = 1,
+        /// A URL explaining why.
+        url: text = 2,
+    }
+
+    /// `TRANSITION-DISABLE`: the AP forbids falling back to weaker security.
+    TransitionDisable("TRANSITION-DISABLE") {
+        /// The bitmap of what is disabled, hex.
+        bitmap: hex(u8) = 0,
+    }
+
+    /// `P2P-CROSS-CONNECT-ENABLE`: cross connection was set up.
+    P2pCrossConnectEnable("P2P-CROSS-CONNECT-ENABLE") {
+        /// The group interface being served.
+        group: text = 0,
+        /// The interface carrying the uplink.
+        uplink: text = 1,
+    }
+
+    /// `P2P-CROSS-CONNECT-DISABLE`: it was torn down.
+    P2pCrossConnectDisable("P2P-CROSS-CONNECT-DISABLE") {
+        /// The group interface.
+        group: text = 0,
+        /// The interface that carried the uplink.
+        uplink: text = 1,
+    }
+
+    /// `P2P-GROUP-REMOVED`: a group interface went away.
+    P2pGroupRemoved("P2P-GROUP-REMOVED") {
+        /// The interface.
+        ifname: text = 0,
+        /// Which side this device was - `GO` or `client`.
+        role: text = 1,
+    }
+}
+
+/// Emit a view whose whole payload is one station address.
+macro_rules! station_events {
+    ($( $(#[$meta:meta])* $type:ident($wire:literal); )*) => {
+        listed! {
+            $(
+                $(#[$meta])*
+                $type($wire) {
+                    /// The station.
+                    address: text = 0,
+                }
+            )*
+        }
+    };
+}
+
+station_events! {
+    /// `AP-STA-DISCONNECTED`: a station left.
+    ApStaDisconnected("AP-STA-DISCONNECTED");
+    /// `AP-STA-POLL-OK`: a station answered a poll.
+    ApStaPollOk("AP-STA-POLL-OK");
+    /// `AP-STA-POSSIBLE-PSK-MISMATCH`: a station failed in the way a wrong
+    /// passphrase looks.
+    ApStaPossiblePskMismatch("AP-STA-POSSIBLE-PSK-MISMATCH");
+    /// `AP-REJECTED-MAX-STA`: a station was turned away because the BSS is
+    /// full.
+    ApRejectedMaxSta("AP-REJECTED-MAX-STA");
+    /// `AP-REJECTED-BLOCKED-STA`: a station was turned away by the ACL.
+    ApRejectedBlockedSta("AP-REJECTED-BLOCKED-STA");
+    /// `EAPOL-4WAY-HS-COMPLETED`: the authenticator's four-way handshake
+    /// finished - the AP-side counterpart of `CTRL-EVENT-CONNECTED`.
+    Eapol4wayHsCompleted("EAPOL-4WAY-HS-COMPLETED");
+    /// `CTRL-EVENT-EAP-FAILURE2`: EAP failed, naming the peer.
+    EapFailure2("CTRL-EVENT-EAP-FAILURE2");
+    /// `CTRL-EVENT-EAP-SUCCESS2`: EAP succeeded, naming the peer.
+    EapSuccess2("CTRL-EVENT-EAP-SUCCESS2");
+    /// `CTRL-EVENT-EAP-RETRANSMIT`: an EAP frame was sent again.
+    EapRetransmit("CTRL-EVENT-EAP-RETRANSMIT");
+    /// `CTRL-EVENT-EAP-RETRANSMIT2`: the same, naming the peer.
+    EapRetransmit2("CTRL-EVENT-EAP-RETRANSMIT2");
+    /// `CTRL-EVENT-EAP-TIMEOUT-FAILURE`: EAP gave up waiting.
+    EapTimeoutFailure("CTRL-EVENT-EAP-TIMEOUT-FAILURE");
+    /// `CTRL-EVENT-EAP-TIMEOUT-FAILURE2`: the same, naming the peer.
+    EapTimeoutFailure2("CTRL-EVENT-EAP-TIMEOUT-FAILURE2");
+    /// `MESH-PEER-CONNECTED`: a mesh peer came up.
+    MeshPeerConnected("MESH-PEER-CONNECTED");
+    /// `MESH-PEER-DISCONNECTED`: one went away.
+    MeshPeerDisconnected("MESH-PEER-DISCONNECTED");
+    /// `IBSS-RSN-COMPLETED`: an IBSS peer finished its handshake.
+    IbssRsnCompleted("IBSS-RSN-COMPLETED");
+    /// `INTERWORKING-SELECTED`: a network was chosen by ANQP.
+    InterworkingSelected("INTERWORKING-SELECTED");
+    /// `INTERWORKING-ALREADY-CONNECTED`: the chosen network is the current
+    /// one.
+    InterworkingAlreadyConnected("INTERWORKING-ALREADY-CONNECTED");
+    /// `HS20-T-C-FILTERING-ADD`: traffic is being filtered until terms are
+    /// accepted.
+    Hs20TcFilteringAdd("HS20-T-C-FILTERING-ADD");
+    /// `HS20-T-C-FILTERING-REMOVE`: the filter is off.
+    Hs20TcFilteringRemove("HS20-T-C-FILTERING-REMOVE");
+}
+
+listed! {
+    /// `AP-STA-CONNECTED`: a station finished associating.
+    ///
+    /// The address is positional and everything after it is a pair, added
+    /// only where the daemon has it (`src/ap/sta_info.c`): the accessors
+    /// below read those, and [`ApStaConnected::variables`] has any a newer
+    /// daemon adds.
+    ApStaConnected("AP-STA-CONNECTED") {
+        /// The station.
+        address: text = 0,
+    }
+
+    /// `P2P-PROV-DISC-PBC-REQ`: a peer asked to provision by button.
+    P2pProvDiscPbcReq("P2P-PROV-DISC-PBC-REQ") {
+        /// The peer.
+        address: text = 0,
+    }
+
+    /// `P2P-PROV-DISC-PBC-RESP`: a peer agreed to.
+    P2pProvDiscPbcResp("P2P-PROV-DISC-PBC-RESP") {
+        /// The peer.
+        address: text = 0,
+    }
+
+    /// `P2P-PROV-DISC-ENTER-PIN`: the peer will display a PIN for this
+    /// device to be told.
+    P2pProvDiscEnterPin("P2P-PROV-DISC-ENTER-PIN") {
+        /// The peer.
+        address: text = 0,
+    }
+
+    /// `P2P-PROV-DISC-SHOW-PIN`: this device should display a PIN.
+    P2pProvDiscShowPin("P2P-PROV-DISC-SHOW-PIN") {
+        /// The peer.
+        address: text = 0,
+        /// The PIN to show, eight digits and zero-padded.
+        pin: text = 1,
+    }
+}
+
+/// The pairs `AP-STA-CONNECTED` appends after the address.
+impl<'a> ApStaConnected<'a> {
+    /// The station's IP address, where the daemon assigned one through P2P.
+    pub fn ip_addr(&self) -> Option<&'a str> {
+        self.variables().get("ip_addr")
+    }
+
+    /// Which configured key the station authenticated with.
+    pub fn keyid(&self) -> Option<&'a str> {
+        self.variables().get("keyid")
+    }
+
+    /// The DPP public key hash it authenticated with, hex.
+    pub fn dpp_pkhash(&self) -> Option<&'a str> {
+        self.variables().get("dpp_pkhash")
+    }
+
+    /// The VLAN it was put in, where it was put in one.
+    pub fn vlanid(&self) -> Option<u32> {
+        self.variables().get("vlanid").and_then(|v| v.parse().ok())
+    }
+}
+
+/// The peer description every provision discovery event appends.
+///
+/// `wpas_prov_disc_req` builds one string and hands it to all four calls,
+/// so the fields are the same for each and only the positional head
+/// differs. `name=` is single-quoted on the wire and can carry spaces.
+macro_rules! prov_disc_peer {
+    ($($type:ident,)*) => {
+        $(
+            impl<'a> $type<'a> {
+                /// The peer's P2P device address, which is not always the
+                /// address the event leads with.
+                pub fn p2p_dev_addr(&self) -> Option<&'a str> {
+                    self.variables().get("p2p_dev_addr")
+                }
+
+                /// Its primary device type.
+                pub fn pri_dev_type(&self) -> Option<&'a str> {
+                    self.variables().get("pri_dev_type")
+                }
+
+                /// The name it gives for itself, quotes stripped.
+                pub fn name(&self) -> Option<&'a str> {
+                    self.variables().get("name")
+                }
+
+                /// The WPS configuration methods it supports, hex.
+                pub fn config_methods(&self) -> Option<u16> {
+                    hex_field(self.variables().get("config_methods"))
+                }
+
+                /// Its device capabilities, hex.
+                pub fn dev_capab(&self) -> Option<u8> {
+                    hex_field(self.variables().get("dev_capab"))
+                }
+
+                /// Its group capabilities, hex.
+                pub fn group_capab(&self) -> Option<u8> {
+                    hex_field(self.variables().get("group_capab"))
+                }
+
+                /// The group interface this concerns, where the exchange
+                /// named one.
+                pub fn group(&self) -> Option<&'a str> {
+                    self.variables().get("group")
+                }
+            }
+        )*
+    };
+}
+
+prov_disc_peer!(
+    P2pProvDiscPbcReq,
+    P2pProvDiscPbcResp,
+    P2pProvDiscEnterPin,
+    P2pProvDiscShowPin,
+);
+
+/// Read a `0x`-prefixed value, as the daemon writes its bitfields.
+fn hex_field<T: TryFrom<u64>>(value: Option<&str>) -> Option<T> {
+    let value = value?;
+    let digits = value.strip_prefix("0x").unwrap_or(value);
+    T::try_from(u64::from_str_radix(digits, 16).ok()?).ok()
 }

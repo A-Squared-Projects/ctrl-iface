@@ -161,8 +161,18 @@ match Dfs::<RadarDetected>::from_event(&event)? {
 }
 ```
 
-Events with a positional payload (`CTRL-EVENT-NETWORK-ADDED 3`) or prose
-(`DPP-FAIL`) have no view: `params` is the honest answer for those.
+Events written as an unnamed list have views too, reading their fields by
+position — which is the whole of what the daemon promised, so the index is
+written out in the declaration. `WPS-REG-SUCCESS` leads with the enrollee
+and `WPS-ER-ENROLLEE-REMOVE` with the UUID, and nothing in either payload
+says which way round it is.
+
+A few are both: `AP-STA-CONNECTED` leads with a positional address and
+appends `ip_addr=`, `keyid=`, `dpp_pkhash=` and `vlanid=` only where the
+daemon has them.
+
+What has no view is prose. `DPP-FAIL` is an English sentence in twenty
+spellings, and `params` is the honest answer for it.
 
 ## What an AP offers
 

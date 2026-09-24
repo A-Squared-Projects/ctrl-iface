@@ -162,7 +162,7 @@ impl<'a> Event<'a> {
 /// payloads that spell the same fields differently are different payloads,
 /// and this crate does not decide that they are not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Variables<'a>(&'a str);
+pub struct Variables<'a>(pub(crate) &'a str);
 
 impl<'a> Variables<'a> {
     /// Every pair, in payload order.
@@ -208,6 +208,33 @@ impl<'a> Variables<'a> {
     /// match a `reason=timeout` that meant something else.
     pub fn has(&self, token: &str) -> bool {
         split_params(self.0).any(|found| found == token)
+    }
+}
+
+/// The whitespace-separated tokens of an event payload.
+///
+/// What [`Variables`] is for the events written as pairs: the events
+/// written as a list read their fields by position instead, and a few read
+/// the first token by position and the rest as pairs.
+///
+/// Splitting follows the same rules, so a quoted token keeps its spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fields<'a>(pub(crate) &'a str);
+
+impl<'a> Fields<'a> {
+    /// Every token, in payload order.
+    pub fn iter(&self) -> impl Iterator<Item = &'a str> + 'a {
+        split_params(self.0).map(unquote)
+    }
+
+    /// One token by position, counting the payload's first as 0.
+    pub fn get(&self, index: usize) -> Option<&'a str> {
+        self.iter().nth(index)
+    }
+
+    /// The payload these were read from, unsplit.
+    pub fn as_str(&self) -> &'a str {
+        self.0
     }
 }
 
@@ -291,7 +318,12 @@ pub trait View<'a>: Sized {
     const NAME: &'static str;
 
     /// Build the view from an already-checked payload.
-    fn from_variables(variables: Variables<'a>) -> Self;
+    ///
+    /// The payload rather than its variables, because not every event has
+    /// any: a view over `CTRL-EVENT-NETWORK-ADDED 3` reads a token by
+    /// position, and one over `AP-STA-CONNECTED` reads the first token by
+    /// position and the rest as pairs.
+    fn from_payload(payload: &'a str) -> Self;
 
     /// Check the name, then build the view.
     fn from_event(event: &Event<'a>) -> Result<Self, ParseError> {
@@ -301,6 +333,6 @@ pub trait View<'a>: Sized {
                 want: Self::NAME,
             });
         }
-        Ok(Self::from_variables(event.variables()))
+        Ok(Self::from_payload(event.params))
     }
 }

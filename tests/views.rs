@@ -1,7 +1,7 @@
 //! Typed views over the events that carry `key=value` payloads.
 
 use ctrl_iface::event::views::*;
-use ctrl_iface::event::{Event, View};
+use ctrl_iface::event::{Event, EventKind, View};
 
 #[test]
 fn a_view_reads_the_fields_its_daemon_wrote() {
@@ -197,4 +197,100 @@ fn a_bare_word_after_the_pairs_is_read_as_a_flag() {
 
     let proposed = Event::parse("<3>CTRL-EVENT-EAP-PROPOSED-METHOD method=25\n");
     assert!(!EapProposedMethod::from_event(&proposed).unwrap().nak());
+}
+
+#[test]
+fn a_listed_payload_is_read_by_position() {
+    let event = Event::parse("<3>CTRL-EVENT-BSS-ADDED 34 02:00:00:00:01:00\n");
+    let view = BssAdded::from_event(&event).unwrap();
+    assert_eq!(view.id(), Some(34));
+    assert_eq!(view.bssid(), Some("02:00:00:00:01:00"));
+}
+
+#[test]
+fn position_is_the_whole_contract() {
+    // WPS-REG-SUCCESS leads with the enrollee and WPS-ER-ENROLLEE-REMOVE
+    // with the UUID. Nothing in either payload says which, so a view that
+    // counted wrong would hand back the other field rather than fail
+    let success = Event::parse("<3>WPS-REG-SUCCESS 02:00:00:00:01:00 abcd-uuid\n");
+    let view = WpsRegSuccess::from_event(&success).unwrap();
+    assert_eq!(view.address(), Some("02:00:00:00:01:00"));
+    assert_eq!(view.uuid(), Some("abcd-uuid"));
+
+    let removed = Event::parse("<3>WPS-ER-ENROLLEE-REMOVE abcd-uuid 02:00:00:00:01:00\n");
+    let view = WpsErEnrolleeRemove::from_event(&removed).unwrap();
+    assert_eq!(view.uuid(), Some("abcd-uuid"));
+    assert_eq!(view.address(), Some("02:00:00:00:01:00"));
+}
+
+#[test]
+fn a_token_the_payload_does_not_have_is_none() {
+    let event = Event::parse("<3>DPP-NET-ACCESS-KEY 30770201\n");
+    let view = DppNetAccessKey::from_event(&event).unwrap();
+    assert_eq!(view.key(), Some("30770201"));
+    assert_eq!(view.expiry(), None);
+}
+
+#[test]
+fn an_address_then_pairs_reads_as_both() {
+    // AP-STA-CONNECTED leads with a positional address and appends only
+    // the pairs the daemon has for that station
+    let event = Event::parse(
+        "<3>AP-STA-CONNECTED 02:00:00:00:02:00 ip_addr=192.0.2.5 keyid=guest vlanid=7\n",
+    );
+    let view = ApStaConnected::from_event(&event).unwrap();
+    assert_eq!(view.address(), Some("02:00:00:00:02:00"));
+    assert_eq!(view.ip_addr(), Some("192.0.2.5"));
+    assert_eq!(view.keyid(), Some("guest"));
+    assert_eq!(view.vlanid(), Some(7));
+    assert_eq!(view.dpp_pkhash(), None);
+
+    let bare = Event::parse("<3>AP-STA-CONNECTED 02:00:00:00:02:00\n");
+    let view = ApStaConnected::from_event(&bare).unwrap();
+    assert_eq!(view.address(), Some("02:00:00:00:02:00"));
+    assert_eq!(view.keyid(), None);
+}
+
+#[test]
+fn the_provision_discovery_peer_is_read_past_the_positional_head() {
+    // wpas_prov_disc_req builds one description and every form appends it,
+    // so the pairs are the same whatever the head. name= is single-quoted
+    // and carries a space
+    let event = Event::parse(
+        "<3>P2P-PROV-DISC-SHOW-PIN 02:00:00:00:03:00 12345670 p2p_dev_addr=02:00:00:00:03:01 \
+         pri_dev_type=1-0050F204-1 name='Bob Phone' config_methods=0x188 dev_capab=0x21 \
+         group_capab=0x0 group=p2p-wlan0-0\n",
+    );
+    let view = P2pProvDiscShowPin::from_event(&event).unwrap();
+    assert_eq!(view.address(), Some("02:00:00:00:03:00"));
+    assert_eq!(view.pin(), Some("12345670"));
+    assert_eq!(view.p2p_dev_addr(), Some("02:00:00:00:03:01"));
+    assert_eq!(view.name(), Some("Bob Phone"));
+    assert_eq!(view.config_methods(), Some(0x188));
+    assert_eq!(view.dev_capab(), Some(0x21));
+    assert_eq!(view.group(), Some("p2p-wlan0-0"));
+}
+
+#[test]
+fn a_station_event_is_just_its_address() {
+    for text in [
+        "<3>AP-STA-DISCONNECTED 02:00:00:00:02:00\n",
+        "<3>MESH-PEER-CONNECTED 02:00:00:00:02:00\n",
+        "<3>EAPOL-4WAY-HS-COMPLETED 02:00:00:00:02:00\n",
+    ] {
+        let event = Event::parse(text);
+        let address = match event.kind() {
+            EventKind::ApStaDisconnected => {
+                ApStaDisconnected::from_event(&event).unwrap().address()
+            }
+            EventKind::MeshPeerConnected => {
+                MeshPeerConnected::from_event(&event).unwrap().address()
+            }
+            EventKind::Eapol4wayHsCompleted => {
+                Eapol4wayHsCompleted::from_event(&event).unwrap().address()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(address, Some("02:00:00:00:02:00"));
+    }
 }
