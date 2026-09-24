@@ -405,6 +405,31 @@ rounded to a neighbour: a peer announces on the channel its own URI names, so
 a listener anywhere else hears nothing — indistinguishable from a peer that
 never announced.
 
+A PKEX code is an argument to `dpp::pkex_add` rather than a parameter,
+because it cannot go anywhere but last: the daemon reads it with
+`os_strdup(pos + 6)`, taking the rest of the command, spaces included. A
+parameter written after it is swallowed into the code and the exchange then
+fails as a code *mismatch*. `identifier=` in the same parser has the
+opposite rule — delimited by a space, and the command refused outright
+without one — so neither end of the command is free.
+
+`examples/dpp` is both halves of an onboarding, an Enrollee and a
+Configurator:
+
+```sh
+dpp --iface wlan0 enrollee pkex                 # shows a code, waits
+dpp --iface wlan0 configurator --code 123456 \
+    --ssid "Café" --passphrase hunter2hunter2   # hands the network over
+```
+
+Most of what goes wrong with DPP is a timing problem rather than a refused
+command, and the example's comments say which parts are load-bearing: the
+`DPP_STOP_LISTEN` that clears a stale exchange nothing else expires, the
+`DPP-TX` frame type that has to be remembered because the transmit status
+does not carry it, and the join that waits for the Configuration Result to
+leave the radio — associating earlier takes the radio off channel and the
+other side reports a failure over a device that has just joined.
+
 ## NAN (Neighbor Awareness Networking)
 
 Two features under one prefix, which is why a daemon can answer some of these

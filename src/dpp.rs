@@ -266,8 +266,6 @@ dpp! {
     chirp -> Ok_ = "DPP_CHIRP";
     /// `DPP_PUSH_BUTTON` - the push-button bootstrapping method.
     push_button -> Ok_ = "DPP_PUSH_BUTTON";
-    /// `DPP_PKEX_ADD` - add a PKEX code exchange, answering its id.
-    pkex_add -> ReturnsId<PkexId> = "DPP_PKEX_ADD";
     /// `DPP_CONTROLLER_START` - listen for DPP over TCP.
     controller_start -> Ok_ = "DPP_CONTROLLER_START";
     /// `DPP_CA_SET` - configure the certificate authority parameters.
@@ -296,6 +294,36 @@ pub fn controller_stop() -> Ok_ {
     Ok_(String::from("DPP_CONTROLLER_STOP"))
 }
 
+/// One entry, or every one of them.
+///
+/// `DPP_BOOTSTRAP_REMOVE`, `DPP_CONFIGURATOR_REMOVE` and `DPP_PKEX_REMOVE`
+/// each compare their argument against `*` before reading it as a number,
+/// and clearing everything is what a session does before it starts: the
+/// daemon outlives the process driving it, so a previous attempt's
+/// bootstrap, configurator and code are all still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Only<T> {
+    /// The entry with this id.
+    One(T),
+    /// Every entry of this kind. `*` on the wire.
+    All,
+}
+
+impl<T> From<T> for Only<T> {
+    fn from(id: T) -> Self {
+        Only::One(id)
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for Only<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Only::One(id) => id.fmt(f),
+            Only::All => f.write_str("*"),
+        }
+    }
+}
+
 /// `DPP_CONFIGURATOR_GET_KEY <id>` - the Configurator's private key, for
 /// storing and restoring it across restarts.
 pub fn configurator_get_key(id: ConfiguratorId) -> ReturnsText {
@@ -307,9 +335,9 @@ pub fn configurator_set(id: ConfiguratorId, params: &Params) -> Ok_ {
     Ok_(params.command(&format!("DPP_CONFIGURATOR_SET {id}")))
 }
 
-/// `DPP_CONFIGURATOR_REMOVE <id>`.
-pub fn configurator_remove(id: ConfiguratorId) -> Ok_ {
-    Ok_(format!("DPP_CONFIGURATOR_REMOVE {id}"))
+/// `DPP_CONFIGURATOR_REMOVE <id>`, or `*` for all of them.
+pub fn configurator_remove(id: impl Into<Only<ConfiguratorId>>) -> Ok_ {
+    Ok_(format!("DPP_CONFIGURATOR_REMOVE {}", id.into()))
 }
 
 /// `DPP_BOOTSTRAP_GET_URI <id>` - the `DPP:` URI to publish, usually as a QR
@@ -328,14 +356,36 @@ pub fn bootstrap_set(id: BootstrapId, params: &Params) -> Ok_ {
     Ok_(params.command(&format!("DPP_BOOTSTRAP_SET {id}")))
 }
 
-/// `DPP_BOOTSTRAP_REMOVE <id>`.
-pub fn bootstrap_remove(id: BootstrapId) -> Ok_ {
-    Ok_(format!("DPP_BOOTSTRAP_REMOVE {id}"))
+/// `DPP_BOOTSTRAP_REMOVE <id>`, or `*` for all of them.
+pub fn bootstrap_remove(id: impl Into<Only<BootstrapId>>) -> Ok_ {
+    Ok_(format!("DPP_BOOTSTRAP_REMOVE {}", id.into()))
 }
 
-/// `DPP_PKEX_REMOVE <id>`.
-pub fn pkex_remove(id: PkexId) -> Ok_ {
-    Ok_(format!("DPP_PKEX_REMOVE {id}"))
+/// `DPP_PKEX_REMOVE <id>`, or `*` for all of them.
+///
+/// The daemon holds one PKEX entry and no more - `wpas_dpp_pkex_remove`
+/// refuses any id but 1, above a "TODO: Support multiple PKEX entries" - so
+/// [`Only::All`] is the form to reach for unless an id came from
+/// [`pkex_add`] in the same breath.
+pub fn pkex_remove(id: impl Into<Only<PkexId>>) -> Ok_ {
+    Ok_(format!("DPP_PKEX_REMOVE {}", id.into()))
+}
+
+/// `DPP_PKEX_ADD` - add a PKEX code exchange, answering its id.
+///
+/// The code is an argument and not a parameter, because it cannot be
+/// written anywhere but last. The daemon reads it with
+/// `os_strdup(pos + 6)` - everything after ` code=` to the end of the
+/// command, spaces included - so a parameter placed after it is swallowed
+/// into the code, and the exchange then fails as a code mismatch rather
+/// than as a malformed command.
+///
+/// `identifier=` has the opposite rule in the same parser: it is delimited
+/// by a space, and `os_strchr(pos, ' ')` returning NULL refuses the whole
+/// command, so it cannot be last either. Taking the code here satisfies
+/// both without the caller having to know.
+pub fn pkex_add(params: &Params, code: &str) -> ReturnsId<PkexId> {
+    ReturnsId::new(format!("{} code={code}", params.command("DPP_PKEX_ADD")))
 }
 
 /// `DPP_QR_CODE <uri>` - hand over a URI read from a QR code, answering the

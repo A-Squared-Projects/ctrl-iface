@@ -4,7 +4,9 @@
 mod support;
 
 use ctrl_iface::dpp::{self, hex_field, Params};
-use ctrl_iface::{ConfiguratorId, Credential, DppConf, OperatingChannel, Psk, Ssid};
+use ctrl_iface::{
+    BootstrapId, Command, ConfiguratorId, Credential, DppConf, OperatingChannel, Psk, Ssid,
+};
 use support::{connect, replies, FakeSupplicant};
 
 #[test]
@@ -167,4 +169,57 @@ fn the_onboarding_commands_read_as_the_daemon_documents_them() {
     wpa.send(dpp::auth_init(&provision), &mut buf).unwrap();
 
     assert_eq!(fake.received().len(), 5);
+}
+
+#[test]
+fn the_pkex_code_is_written_last_because_it_eats_the_rest() {
+    // wpas_dpp_pkex_add reads the code with os_strdup(pos + 6) - everything
+    // after " code=" to the end of the command - so a parameter written
+    // after it becomes part of the code, and the exchange then fails as a
+    // code mismatch rather than as a malformed command. The code is an
+    // argument here, so there is nowhere else to put it
+    let params = Params::new().set("own", BootstrapId(3)).set("init", 1);
+    assert_eq!(
+        dpp::pkex_add(&params, "123456").to_command(),
+        "DPP_PKEX_ADD own=3 init=1 code=123456"
+    );
+}
+
+#[test]
+fn a_pkex_code_may_carry_spaces_because_the_daemon_takes_them() {
+    // Not a recommendation - it is what the parser does, and a code the
+    // caller chose has to arrive as chosen
+    let code = "two words";
+    assert_eq!(
+        dpp::pkex_add(&Params::new(), code).to_command(),
+        "DPP_PKEX_ADD code=two words"
+    );
+}
+
+#[test]
+fn everything_of_a_kind_is_removed_with_a_star() {
+    // The daemon outlives the process driving it, so a previous attempt's
+    // bootstrap, configurator and code are all still there when the next
+    // one starts. Each command compares its argument against "*" before
+    // reading it as a number
+    assert_eq!(
+        dpp::bootstrap_remove(dpp::Only::All).to_command(),
+        "DPP_BOOTSTRAP_REMOVE *"
+    );
+    assert_eq!(
+        dpp::configurator_remove(dpp::Only::All).to_command(),
+        "DPP_CONFIGURATOR_REMOVE *"
+    );
+    assert_eq!(
+        dpp::pkex_remove(dpp::Only::All).to_command(),
+        "DPP_PKEX_REMOVE *"
+    );
+}
+
+#[test]
+fn an_id_still_names_one_of_them() {
+    assert_eq!(
+        dpp::bootstrap_remove(BootstrapId(7)).to_command(),
+        "DPP_BOOTSTRAP_REMOVE 7"
+    );
 }
