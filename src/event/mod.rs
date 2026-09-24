@@ -157,7 +157,11 @@ impl<'a> Event<'a> {
 }
 
 /// The `key=value` pairs of an event payload - see [`Event::variables`].
-#[derive(Debug, Clone, Copy)]
+///
+/// Equality is on the payload text, not on the pairs read out of it: two
+/// payloads that spell the same fields differently are different payloads,
+/// and this crate does not decide that they are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Variables<'a>(&'a str);
 
 impl<'a> Variables<'a> {
@@ -179,6 +183,20 @@ impl<'a> Variables<'a> {
             .filter(|(k, _)| *k == key)
             .last()
             .map(|(_, v)| v)
+    }
+
+    /// The payload these were read from, unsplit.
+    ///
+    /// For the events the daemon writes in several shapes, where a leading
+    /// keyword picks which one - `CTRL-EVENT-DSCP-POLICY add ...` against
+    /// `clear_all` - and the pairs mean nothing until it is read.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+
+    /// The payload's first word, where it has one.
+    pub fn keyword(&self) -> Option<&'a str> {
+        split_params(self.0).next()
     }
 
     /// Whether a bare token is present.

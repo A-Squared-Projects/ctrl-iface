@@ -72,11 +72,16 @@ macro_rules! view_field {
     };
 }
 
-/// Emit a view per event: the newtype, its [`View`] impl, and its accessors.
-macro_rules! views {
+/// Emit a payload type: the newtype over [`Variables`] and its accessors.
+///
+/// Separate from [`views`] because not every payload is a whole event: the
+/// events written in several shapes carry one of these inside a variant,
+/// where the name has already been matched and there is nothing for a
+/// [`View`] impl to check.
+macro_rules! payloads {
     ($(
         $(#[$meta:meta])*
-        $type:ident($wire:literal) {
+        $type:ident {
             $(
                 $(#[$field:meta])*
                 $name:ident: $kind:ident $(($ty:ty))? = $key:literal,
@@ -85,13 +90,11 @@ macro_rules! views {
     )*) => {
         $(
             $(#[$meta])*
-            #[derive(Debug, Clone, Copy)]
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
             pub struct $type<'a>(Variables<'a>);
 
-            impl<'a> View<'a> for $type<'a> {
-                const NAME: &'static str = $wire;
-
-                fn from_variables(variables: Variables<'a>) -> Self {
+            impl<'a> From<Variables<'a>> for $type<'a> {
+                fn from(variables: Variables<'a>) -> Self {
                     $type(variables)
                 }
             }
@@ -107,6 +110,27 @@ macro_rules! views {
                 $(
                     view_field!($(#[$field])* $name, $kind $(($ty))?, $key);
                 )*
+            }
+        )*
+    };
+}
+
+/// Emit a view per event: a payload type, plus the [`View`] impl that
+/// checks the name before building one.
+macro_rules! views {
+    ($(
+        $(#[$meta:meta])*
+        $type:ident($wire:literal) { $($body:tt)* }
+    )*) => {
+        $(
+            payloads! { $(#[$meta])* $type { $($body)* } }
+
+            impl<'a> View<'a> for $type<'a> {
+                const NAME: &'static str = $wire;
+
+                fn from_variables(variables: Variables<'a>) -> Self {
+                    $type(variables)
+                }
             }
         )*
     };
@@ -1194,5 +1218,499 @@ views! {
         /// Why, as the daemon spells it: `WRONG_KEY`, `AUTH_FAILED`,
         /// `CONN_FAILED` or `NO_PSK_AVAILABLE`.
         reason: text = "reason",
+    }
+}
+
+views! {
+    /// `CTRL-EVENT-CHANNEL-SWITCH`: the association's channel moved.
+    ChannelSwitch("CTRL-EVENT-CHANNEL-SWITCH") {
+        /// The frequency now in use, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether HT is on.
+        ht_enabled: set = "ht_enabled",
+        /// The secondary channel offset.
+        ch_offset: num(i32) = "ch_offset",
+        /// The channel width, as the daemon spells it.
+        ch_width: text = "ch_width",
+        /// The first centre frequency, in MHz.
+        cf1: num(u32) = "cf1",
+        /// The second, for the widths that have one.
+        cf2: num(u32) = "cf2",
+        /// Whether the first segment is a DFS channel.
+        is_dfs0: set = "is_dfs0",
+        /// Whether the new channel is a DFS one.
+        dfs: set = "dfs",
+        /// The punctured sub-channels, hex.
+        puncturing_bitmap: hex(u16) = "puncturing_bitmap",
+    }
+
+    /// `CTRL-EVENT-STARTED-CHANNEL-SWITCH`: the move was announced and has
+    /// not happened yet.
+    ///
+    /// The same fields as [`ChannelSwitch`], written by the same call.
+    StartedChannelSwitch("CTRL-EVENT-STARTED-CHANNEL-SWITCH") {
+        /// The frequency being moved to, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether HT is on.
+        ht_enabled: set = "ht_enabled",
+        /// The secondary channel offset.
+        ch_offset: num(i32) = "ch_offset",
+        /// The channel width, as the daemon spells it.
+        ch_width: text = "ch_width",
+        /// The first centre frequency, in MHz.
+        cf1: num(u32) = "cf1",
+        /// The second, for the widths that have one.
+        cf2: num(u32) = "cf2",
+        /// Whether the first segment is a DFS channel.
+        is_dfs0: set = "is_dfs0",
+        /// Whether the new channel is a DFS one.
+        dfs: set = "dfs",
+        /// The punctured sub-channels, hex.
+        puncturing_bitmap: hex(u16) = "puncturing_bitmap",
+    }
+
+    /// `MESH-GROUP-STARTED`: a mesh was joined or created.
+    MeshGroupStarted("MESH-GROUP-STARTED") {
+        /// The mesh id, printf-escaping undone.
+        ssid: ssid = "ssid",
+        /// The network it was configured as.
+        id: num(u32) = "id",
+    }
+
+    /// `P2P-DEVICE-LOST`: a peer stopped answering discovery.
+    P2pDeviceLost("P2P-DEVICE-LOST") {
+        /// The peer's device address.
+        p2p_dev_addr: text = "p2p_dev_addr",
+    }
+
+    /// `P2P-GO-NEG-FAILURE`: group owner negotiation did not settle.
+    P2pGoNegFailure("P2P-GO-NEG-FAILURE") {
+        /// The P2P status code.
+        status: num(i32) = "status",
+    }
+
+    /// `CTRL-EVENT-SCAN-STARTED`: a scan began.
+    ///
+    /// `id=` only where the driver gave the scan one, so the daemon writes
+    /// this event bare more often than not.
+    ScanStarted("CTRL-EVENT-SCAN-STARTED") {
+        /// The scan's id, where the driver supplied one.
+        id: num(u32) = "id",
+    }
+
+    /// `CTRL-EVENT-SCAN-RESULTS`: a scan's results are ready to fetch.
+    ScanResults("CTRL-EVENT-SCAN-RESULTS") {
+        /// The scan's id, where the driver supplied one.
+        id: num(u32) = "id",
+    }
+
+    /// `DPP-CONF-REQ-RX`: an enrollee's configuration request arrived.
+    DppConfReqRx("DPP-CONF-REQ-RX") {
+        /// Who sent it, where the exchange knew.
+        src: text = "src",
+    }
+
+    /// `P2P-GROUP-FORMATION-FAILURE`: forming a group failed.
+    P2pGroupFormationFailure("P2P-GROUP-FORMATION-FAILURE") {
+        /// Why, where the daemon named a reason - only `FREQ_CONFLICT` so
+        /// far.
+        reason: text = "reason",
+    }
+
+    /// `RX-PROBE-REQUEST`: a station probed for a network.
+    RxProbeRequest("RX-PROBE-REQUEST") {
+        /// The station.
+        sa: text = "sa",
+        /// Its signal level, in dBm.
+        signal: num(i32) = "signal",
+    }
+
+    /// `WPS-M2D`: the registrar refused the enrollee at M2.
+    WpsM2d("WPS-M2D") {
+        /// Which password the registrar expected.
+        dev_password_id: num(u16) = "dev_password_id",
+        /// What it objected to.
+        config_error: num(u16) = "config_error",
+    }
+
+    /// `WPS-FAIL`: the WPS exchange failed.
+    ///
+    /// The reason, where there is one, is followed by the same reason in
+    /// words and in brackets - which is prose, not a field, and is left in
+    /// [`WpsFail::variables`].
+    WpsFail("WPS-FAIL") {
+        /// The message number it failed at.
+        msg: num(u16) = "msg",
+        /// The WPS configuration error.
+        config_error: num(u16) = "config_error",
+        /// The error reason, where one was carried.
+        reason: num(u16) = "reason",
+    }
+
+    /// `CTRL-EVENT-EAP-PROPOSED-METHOD`: the server proposed an EAP method.
+    EapProposedMethod("CTRL-EVENT-EAP-PROPOSED-METHOD") {
+        /// The vendor, where the method is a vendor-specific one.
+        vendor: num(u32) = "vendor",
+        /// The method number.
+        method: num(u32) = "method",
+        /// True where this side refused it. `-> NAK` on the wire, which is
+        /// two bare words rather than a field.
+        nak: flag = "NAK",
+    }
+
+    /// `CTRL-EVENT-MSCS-RESULT`: the AP answered a stream classification
+    /// setup.
+    MscsResult("CTRL-EVENT-MSCS-RESULT") {
+        /// The AP that answered.
+        bssid: text = "bssid",
+        /// The 802.11 status code.
+        status_code: num(u16) = "status_code",
+        /// True where the AP changed the terms rather than taking them, in
+        /// which case the fields below say to what. `change` is a bare word.
+        change: flag = "change",
+        /// The user priorities the AP will classify.
+        up_bitmap: num(u8) = "up_bitmap",
+        /// The highest user priority it will assign.
+        up_limit: num(u8) = "up_limit",
+        /// How long a stream may be idle, in seconds.
+        stream_timeout: num(u32) = "stream_timeout",
+    }
+
+    /// `P2P-INVITATION-RECEIVED`: a peer invited this device to a group.
+    P2pInvitationReceived("P2P-INVITATION-RECEIVED") {
+        /// Who sent the invitation.
+        sa: text = "sa",
+        /// The persistent group it names, where it names one.
+        persistent: num(u32) = "persistent",
+        /// The group's frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// The group owner's device address.
+        go_dev_addr: text = "go_dev_addr",
+        /// The group's BSSID.
+        bssid: text = "bssid",
+        /// True where the invitation names a persistent group this device
+        /// does not have. `unknown-network` is a bare word.
+        unknown_network: flag = "unknown-network",
+    }
+
+    /// `P2P-INVITATION-ACCEPTED`: a peer accepted an invitation.
+    P2pInvitationAccepted("P2P-INVITATION-ACCEPTED") {
+        /// Who accepted.
+        sa: text = "sa",
+        /// The persistent group, where the invitation named one.
+        persistent: num(u32) = "persistent",
+        /// The group's frequency, in MHz.
+        freq: num(u32) = "freq",
+        /// The group's name, printf-escaping undone.
+        ssid: ssid = "ssid",
+        /// The group owner's device address.
+        go_dev_addr: text = "go_dev_addr",
+        /// The group's BSSID.
+        bssid: text = "bssid",
+    }
+}
+
+payloads! {
+    /// What `DFS-CAC-COMPLETED` carries when the channel is this
+    /// interface's own.
+    CacCompletedFields {
+        /// Whether the availability check finished cleanly.
+        success: set = "success",
+        /// The channel checked, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether HT is on.
+        ht_enabled: set = "ht_enabled",
+        /// The secondary channel offset.
+        chan_offset: num(i32) = "chan_offset",
+        /// The channel width.
+        chan_width: num(u32) = "chan_width",
+        /// The first centre frequency, in MHz.
+        cf1: num(u32) = "cf1",
+        /// The second, for the widths that have one.
+        cf2: num(u32) = "cf2",
+        /// Whether the check ended because radar was seen.
+        radar_detected: set = "radar_detected",
+    }
+
+    /// What `DFS-CAC-START` carries when the channel is this interface's
+    /// own.
+    CacStartFields {
+        /// The channel being checked, in MHz.
+        freq: num(u32) = "freq",
+        /// Its channel number.
+        chan: num(u32) = "chan",
+        /// The secondary channel offset.
+        chan_offset: num(i32) = "chan_offset",
+        /// The channel width.
+        width: num(u32) = "width",
+        /// The first segment's centre channel.
+        seg0: num(u32) = "seg0",
+        /// The second segment's.
+        seg1: num(u32) = "seg1",
+        /// How long the check will take. Written with a trailing `s` for
+        /// seconds, which the numeric accessor does not read - see
+        /// [`CacStartFields::variables`] for the text.
+        cac_time: num(u32) = "cac_time",
+    }
+
+    /// What the radar and NOP events carry when the channel is this
+    /// interface's own.
+    ///
+    /// `DFS-RADAR-DETECTED`, `DFS-NOP-FINISHED` and `DFS-PRE-CAC-EXPIRED`
+    /// are written by one call each with the same fields.
+    DfsChannel {
+        /// The channel, in MHz.
+        freq: num(u32) = "freq",
+        /// Whether HT is on.
+        ht_enabled: set = "ht_enabled",
+        /// The secondary channel offset.
+        chan_offset: num(i32) = "chan_offset",
+        /// The channel width.
+        chan_width: num(u32) = "chan_width",
+        /// The first centre frequency, in MHz.
+        cf1: num(u32) = "cf1",
+        /// The second, for the widths that have one.
+        cf2: num(u32) = "cf2",
+    }
+}
+
+/// What the daemon says when it saw a channel it is not on.
+const OUT_OF_RANGE: &str = "Ignoring since";
+
+/// One of the five DFS events, naming what it carries.
+///
+/// A marker rather than a payload, because three of the five - the radar
+/// and NOP events - are written by calls with identical fields and share
+/// [`DfsChannel`]. The name cannot live on the payload when three events
+/// have the same one.
+pub trait DfsEvent {
+    /// The event name.
+    const NAME: &'static str;
+
+    /// What it carries where the channel is this interface's own.
+    type Payload<'a>: From<Variables<'a>>;
+}
+
+/// A DFS event, in the two shapes `src/ap/dfs.c` writes it.
+///
+/// The daemon is told about channel events for the whole radio, and where
+/// the channel is not one this interface has, it writes the *same event
+/// name* with `Ignoring since freq=%d info is out of own range` in place of
+/// the payload.
+///
+/// That text carries a `freq=` of its own, so a reader that went straight
+/// to the variables would take the frequency being ignored for one being
+/// reported - a radar detection on a channel this interface is not even on.
+/// The two shapes are separate variants here so that reading cannot happen
+/// by accident.
+///
+/// ```
+/// use ctrl_iface::event::views::{Dfs, RadarDetected};
+/// use ctrl_iface::event::{Event, View};
+///
+/// let event = Event::parse("<3>DFS-RADAR-DETECTED freq=5260 ht_enabled=1 chan_offset=0 chan_width=1 cf1=5270 cf2=0\n");
+/// match Dfs::<RadarDetected>::from_event(&event)? {
+///     Dfs::Own(radar) => assert_eq!(radar.freq(), Some(5260)),
+///     Dfs::OutOfRange { .. } => unreachable!("this one is ours"),
+/// }
+/// # Ok::<(), ctrl_iface::ParseError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dfs<'a, E: DfsEvent> {
+    /// The event, about a channel this interface has.
+    Own(E::Payload<'a>),
+    /// A channel outside this interface's range, named and let pass.
+    OutOfRange {
+        /// The frequency being ignored, in MHz. Not a channel this
+        /// interface is on.
+        freq: Option<u32>,
+    },
+}
+
+impl<'a, E: DfsEvent> View<'a> for Dfs<'a, E> {
+    const NAME: &'static str = E::NAME;
+
+    fn from_variables(variables: Variables<'a>) -> Self {
+        match variables.as_str().trim_start().starts_with(OUT_OF_RANGE) {
+            true => Dfs::OutOfRange {
+                freq: variables.get("freq").and_then(|value| value.parse().ok()),
+            },
+            false => Dfs::Own(E::Payload::from(variables)),
+        }
+    }
+}
+
+/// Declare a DFS event marker and what it carries.
+macro_rules! dfs_events {
+    ($( $(#[$meta:meta])* $marker:ident($wire:literal) -> $payload:ident; )*) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct $marker;
+
+            impl DfsEvent for $marker {
+                const NAME: &'static str = $wire;
+                type Payload<'a> = $payload<'a>;
+            }
+        )*
+    };
+}
+
+dfs_events! {
+    /// `DFS-CAC-COMPLETED`: a channel availability check finished.
+    CacCompleted("DFS-CAC-COMPLETED") -> CacCompletedFields;
+    /// `DFS-CAC-START`: a channel availability check began.
+    CacStart("DFS-CAC-START") -> CacStartFields;
+    /// `DFS-RADAR-DETECTED`: radar was seen on a channel.
+    RadarDetected("DFS-RADAR-DETECTED") -> DfsChannel;
+    /// `DFS-NOP-FINISHED`: a channel's non-occupancy period is over.
+    NopFinished("DFS-NOP-FINISHED") -> DfsChannel;
+    /// `DFS-PRE-CAC-EXPIRED`: a pre-CAC result has aged out.
+    PreCacExpired("DFS-PRE-CAC-EXPIRED") -> DfsChannel;
+}
+
+payloads! {
+    /// The policy `CTRL-EVENT-DSCP-POLICY add` describes.
+    ///
+    /// Everything after `ip_version=` is optional and says which traffic
+    /// the policy matches; a policy with none matches everything.
+    DscpAdd {
+        /// The policy's id, which `remove` and `reject` name later.
+        policy_id: num(u32) = "policy_id",
+        /// The DSCP value to mark matching traffic with.
+        dscp: num(u8) = "dscp",
+        /// 4 or 6.
+        ip_version: num(u8) = "ip_version",
+        /// The source address it matches.
+        src_ip: text = "src_ip",
+        /// The destination address.
+        dst_ip: text = "dst_ip",
+        /// The source port.
+        src_port: num(u16) = "src_port",
+        /// The destination port.
+        dst_port: num(u16) = "dst_port",
+        /// The IP protocol number.
+        protocol: num(u8) = "protocol",
+        /// The bottom of a destination port range.
+        start_port: num(u16) = "start_port",
+        /// The top of it.
+        end_port: num(u16) = "end_port",
+        /// The domain name it matches.
+        domain_name: text = "domain_name",
+    }
+}
+
+/// Which end of a request the daemon is waiting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// The daemon has begun waiting.
+    Start,
+    /// It has stopped.
+    End,
+}
+
+/// `CTRL-EVENT-DSCP-POLICY`: what to do about a QoS policy the AP sent.
+///
+/// Eight shapes under one name, told apart by a leading keyword rather than
+/// by a field - so the pairs after it mean nothing until the keyword is
+/// read. `policy_id=3` means "add this policy" or "forget that policy"
+/// depending on a word the payload's variables do not contain.
+///
+/// The caller is expected to act: the daemon reports what the AP asked for
+/// and applies nothing itself, because which traffic to mark is policy and
+/// this crate does not decide policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DscpPolicy<'a> {
+    /// Install a policy.
+    Add(DscpAdd<'a>),
+    /// Forget one, by the id `add` gave it.
+    Remove {
+        /// Which policy.
+        policy_id: Option<u32>,
+    },
+    /// The daemon could not build the policy the AP described, and said so
+    /// rather than installing something else.
+    Reject {
+        /// Which policy.
+        policy_id: Option<u32>,
+    },
+    /// Forget all of them.
+    ClearAll,
+    /// A run of policies follows, and these are its terms.
+    RequestStart {
+        /// True where the AP asked for the existing policies to go first.
+        /// `clear_all` on the wire, a bare word.
+        clear_all: bool,
+        /// True where more requests follow this one. `more` on the wire.
+        more: bool,
+    },
+    /// The run is over; every policy in it has been reported.
+    RequestEnd,
+    /// The daemon is waiting for the caller to finish acting, or has
+    /// stopped waiting.
+    RequestWait(Wait),
+    /// A keyword this crate has never heard of, with the payload whole.
+    Other(&'a str),
+}
+
+impl<'a> View<'a> for DscpPolicy<'a> {
+    const NAME: &'static str = "CTRL-EVENT-DSCP-POLICY";
+
+    fn from_variables(variables: Variables<'a>) -> Self {
+        let rest = variables.as_str().trim();
+        match variables.keyword() {
+            Some("add") => DscpPolicy::Add(DscpAdd::from(variables)),
+            Some("remove") => DscpPolicy::Remove {
+                policy_id: variables.get("policy_id").and_then(|v| v.parse().ok()),
+            },
+            Some("reject") => DscpPolicy::Reject {
+                policy_id: variables.get("policy_id").and_then(|v| v.parse().ok()),
+            },
+            Some("clear_all") => DscpPolicy::ClearAll,
+            Some("request_start") => DscpPolicy::RequestStart {
+                clear_all: variables.has("clear_all"),
+                more: variables.has("more"),
+            },
+            Some("request_end") => DscpPolicy::RequestEnd,
+            Some("request_wait") if variables.has("start") => DscpPolicy::RequestWait(Wait::Start),
+            Some("request_wait") if variables.has("end") => DscpPolicy::RequestWait(Wait::End),
+            _ => DscpPolicy::Other(rest),
+        }
+    }
+}
+
+/// `DPP-CONN-STATUS-RESULT`: what the enrollee reported about connecting.
+///
+/// Two shapes: the enrollee's own report, or the word `timeout` where it
+/// never sent one. A `result=` of 0 means it connected, so an absent
+/// result and a successful one are not the same answer and are not the
+/// same variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DppConnStatusResult<'a> {
+    /// The enrollee reported.
+    Reported {
+        /// The DPP connection status code, 0 for success.
+        result: Option<i32>,
+        /// The network it tried, where it named one.
+        ssid: Option<&'a str>,
+        /// The channels it tried.
+        channel_list: Option<&'a str>,
+    },
+    /// It never did, and the configurator stopped waiting.
+    Timeout,
+}
+
+impl<'a> View<'a> for DppConnStatusResult<'a> {
+    const NAME: &'static str = "DPP-CONN-STATUS-RESULT";
+
+    fn from_variables(variables: Variables<'a>) -> Self {
+        match variables.as_str().trim() {
+            "timeout" => DppConnStatusResult::Timeout,
+            _ => DppConnStatusResult::Reported {
+                result: variables.get("result").and_then(|v| v.parse().ok()),
+                ssid: variables.get("ssid"),
+                channel_list: variables.get("channel_list"),
+            },
+        }
     }
 }

@@ -118,8 +118,18 @@ only thing standing between a wrong guess and a bare `FAIL` on a device.
   `locally_generated=%d,` in `NAN-NDP-DISCONNECTED`. The numeric accessors
   strip it.
 - **A name can be written in several forms.** `DPP-CONF-SENT` spells its
-  status `conf_status` or `conf_resp_status` depending on the caller; the
-  `DFS-*` events have a real payload and a prose form under one name.
+  status `conf_status` or `conf_resp_status` depending on the caller. Where
+  a leading keyword picks the shape (`CTRL-EVENT-DSCP-POLICY add` against
+  `clear_all`) the pairs mean nothing until it is read, so those are enums
+  rather than views.
+- **A prose form can carry a field.** Each `DFS-*` event is also written as
+  `Ignoring since freq=%d info is out of own range` for a channel this
+  interface does not have — and that `freq=` parses. Read as variables it
+  reports a radar detection on a channel the interface is not on, which is
+  why `Dfs<E>` makes the two shapes separate variants.
+- **`wpa_cli.c` and `hostapd_cli.c` match events, they do not send them.**
+  A sweep of emission sites has to exclude them or every name the CLI
+  handles acquires a spurious payload-free form.
 - **Three declared names are never emitted** (`RX-HS20-ICON`,
   `RX-HS20-ANQP-ICON`, `WPS-AP-PIN-ENABLED`) and one emitted name was never
   declared (`EAPOL-4WAY-HS-COMPLETED`). The header is not the list of what

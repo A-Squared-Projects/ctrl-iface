@@ -145,8 +145,23 @@ error. Where a numeric field is sometimes a word — `status_code=timedout`
 when an AP never answered — the typed accessor is `None` and `variables()`
 still has the text.
 
-The events with a positional payload (`CTRL-EVENT-NETWORK-ADDED 3`), a
-keyword-led choice of shapes (`CTRL-EVENT-DSCP-POLICY`), or prose
+Where one name covers several shapes the view is an enum, because the
+pairs mean nothing until the shape is known. `CTRL-EVENT-DSCP-POLICY
+policy_id=3` means install this policy or forget that one depending on a
+leading keyword that is not a field. The `DFS-*` events are the sharper
+case: each is also written as `Ignoring since freq=... info is out of own
+range` for a channel this interface does not have, and that text parses as
+a `freq` — so reading it as variables reports a radar detection on a
+channel the interface is not even on.
+
+```rust
+match Dfs::<RadarDetected>::from_event(&event)? {
+    Dfs::Own(radar) => react(radar.freq()),
+    Dfs::OutOfRange { .. } => {}   // another interface's channel
+}
+```
+
+Events with a positional payload (`CTRL-EVENT-NETWORK-ADDED 3`) or prose
 (`DPP-FAIL`) have no view: `params` is the honest answer for those.
 
 ## What an AP offers
