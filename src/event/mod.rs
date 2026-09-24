@@ -183,16 +183,28 @@ impl<'a> Variables<'a> {
     }
 }
 
+/// Strip the quotes a value arrived in.
+///
+/// Both kinds: the daemon writes `ssid="..."` in some events and
+/// `subject='...'` in others, from writers that never agreed on one.
 fn unquote(value: &str) -> &str {
-    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        &value[1..value.len() - 1]
-    } else {
-        value
+    let bytes = value.as_bytes();
+    let quoted = bytes.len() >= 2
+        && (bytes[0] == b'"' || bytes[0] == b'\'')
+        && bytes[bytes.len() - 1] == bytes[0];
+    match quoted {
+        true => &value[1..value.len() - 1],
+        false => value,
     }
 }
 
 /// Split a payload on spaces, except inside a quoted span, where a space is
 /// content and `\"` is an escaped quote rather than the closing one.
+///
+/// Either quote character opens a span, and only where a value begins - at
+/// the head of a token or just after an `=`. Anywhere else a quote is
+/// content, which is what keeps an apostrophe in a name (`DPP-FAIL Peer's
+/// key is invalid`) from swallowing the rest of the payload.
 fn split_params(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
     core::iter::from_fn(move || {
@@ -205,18 +217,26 @@ fn split_params(text: &str) -> impl Iterator<Item = &str> {
             return None;
         }
         let mut i = start;
-        let mut quoted = false;
+        let mut quote: Option<u8> = None;
+        let mut value = true;
         let mut escaped = false;
         while i < bytes.len() {
             let byte = bytes[i];
             if escaped {
                 escaped = false;
-            } else if quoted && byte == b'\\' {
+            } else if quote.is_some() && byte == b'\\' {
                 escaped = true;
-            } else if byte == b'"' {
-                quoted = !quoted;
-            } else if byte == b' ' && !quoted {
+            } else if quote == Some(byte) {
+                quote = None;
+            } else if quote.is_some() {
+                // content, including a space
+            } else if value && (byte == b'"' || byte == b'\'') {
+                quote = Some(byte);
+                value = false;
+            } else if byte == b' ' {
                 break;
+            } else {
+                value = byte == b'=';
             }
             i += 1;
         }

@@ -363,3 +363,52 @@ fn an_event_the_header_never_declared_is_still_named() {
     assert_eq!(event.kind(), EventKind::Eapol4wayHsCompleted);
     assert!(event.is_known());
 }
+
+#[test]
+fn a_value_arrives_in_either_quote() {
+    // hostap's writers never agreed on one: `ssid="..."` in the supplicant's
+    // network events, `subject='...'` in the EAP ones. A value quoted the
+    // second way was being cut at its first space, and the tail of it read
+    // back as a field nobody sent
+    let event = Event::parse(
+        "<3>CTRL-EVENT-EAP-PEER-CERT depth=0 subject='/C=GB/O=Example Ltd/CN=server' cert=ABCD\n",
+    );
+    let vars = event.variables();
+    assert_eq!(vars.get("subject"), Some("/C=GB/O=Example Ltd/CN=server"));
+    assert_eq!(vars.get("cert"), Some("ABCD"));
+    assert_eq!(
+        vars.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+        ["depth", "subject", "cert"]
+    );
+}
+
+#[test]
+fn an_apostrophe_inside_a_value_is_not_a_quote() {
+    // A quote opens a span only where a value begins - at the head of a
+    // token or just after its `=`. Were it a quote anywhere, the apostrophe
+    // here would open a span that ran to the end of the payload and took
+    // the field after it with it
+    let event = Event::parse("<3>CTRL-EVENT-SOMETHING name=Bob's id=3\n");
+    let vars = event.variables();
+    assert_eq!(vars.get("name"), Some("Bob's"));
+    assert_eq!(vars.get("id"), Some("3"));
+}
+
+#[test]
+fn the_two_quote_characters_do_not_close_each_other() {
+    // One event writes both spellings, and a `"` inside a `'` span is
+    // content rather than the end of it
+    let event = Event::parse("<3>CTRL-EVENT-EAP-STATUS status='say \"hi\"' parameter=\"ok\"\n");
+    let vars = event.variables();
+    assert_eq!(vars.get("status"), Some("say \"hi\""));
+    assert_eq!(vars.get("parameter"), Some("ok"));
+}
+
+#[test]
+fn a_double_space_after_the_name_is_not_a_field() {
+    // CTRL-EVENT-FREQ-CONFLICT is written with two spaces before its one
+    // field, and a run of them has to read as one separator
+    let event = Event::parse("<3>CTRL-EVENT-FREQ-CONFLICT  id=7\n");
+    assert_eq!(event.variables().get("id"), Some("7"));
+    assert_eq!(event.variables().iter().count(), 1);
+}
