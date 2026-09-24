@@ -55,22 +55,32 @@ const IGNORED_DUPLICATES: [&str; 3] = [
 /// rate.
 const CODE_DIGITS: u32 = 6;
 
-/// A fresh code for one onboarding attempt.
+/// A fresh code for one onboarding attempt, from the operating system.
 ///
 /// Never derived from a serial number or a MAC: those are printed on the
 /// case and knowable without any exchange at all, which would hand away the
-/// only secret in the flow. This one is only as good as the system clock is
-/// unpredictable — a real device should take it from the OS.
+/// only secret in the flow. Never from the clock either - the five guesses
+/// above are only a budget against a code drawn evenly from a million, and
+/// an attacker who knows within a second when a device was put into
+/// onboarding knows most of a clock-derived one.
+///
+/// Rejection rather than `% 1_000_000`: `u32::MAX` is not a whole number of
+/// millions, so the remainder would make the low codes likelier than the
+/// high ones. The bias is small and there is no reason to carry it.
 pub fn generate_code() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.subsec_nanos())
-        .unwrap_or(0);
-    format!(
-        "{:0width$}",
-        nanos % 10u32.pow(CODE_DIGITS),
-        width = CODE_DIGITS as usize
-    )
+    const LIMIT: u32 = 10u32.pow(CODE_DIGITS);
+    // The largest multiple of LIMIT that fits, so everything above it is
+    // the part that would skew the answer
+    const CEILING: u32 = u32::MAX - (u32::MAX % LIMIT) - 1;
+
+    loop {
+        let mut bytes = [0u8; 4];
+        getrandom::fill(&mut bytes).expect("the operating system has no randomness");
+        let value = u32::from_le_bytes(bytes);
+        if value <= CEILING {
+            return format!("{:0width$}", value % LIMIT, width = CODE_DIGITS as usize);
+        }
+    }
 }
 
 /// How an attempt ended.

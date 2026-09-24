@@ -445,10 +445,10 @@ fn start_pkex_enrollee(session: &mut Session, code: &str) -> Result<(), Error> {
 /// the device cannot do.
 fn network(network: &Network) -> Result<(DppConf, Credential<'_>, Ssid), String> {
     let ssid = match network.hex {
-        true => {
-            let bytes = hex_bytes(&network.ssid)?;
-            Ssid::try_from(bytes.as_slice()).map_err(|_| "the SSID is too long".to_owned())?
-        }
+        // The same reading the daemon gives a bare value in its config, so
+        // an SSID copied out of `wpa_supplicant.conf` means here what it
+        // means there
+        true => Ssid::from_config(&network.ssid).map_err(|error| error.to_string())?,
         false => Ssid::try_from(network.ssid.as_bytes())
             .map_err(|_| "the SSID is too long".to_owned())?,
     };
@@ -492,17 +492,4 @@ fn start_configurator(session: &mut Session, configure: &Configure) -> Result<()
         .send(dpp::pkex_add(&params, &configure.code))
         .map_err(|e| e.to_string())?;
     Ok(())
-}
-
-/// Read a hex SSID from the command line.
-fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
-    (text.len() % 2 == 0)
-        .then(|| {
-            (0..text.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-                .collect::<Option<Vec<u8>>>()
-        })
-        .flatten()
-        .ok_or_else(|| "--hex wants an even number of hex digits".to_owned())
 }

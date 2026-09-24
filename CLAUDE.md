@@ -234,6 +234,24 @@ is generated one-line methods and view accessors, where a call adds a
 covered line and no information. What is worth checking is that no command
 goes out unasserted, and that the parsers have a case each.
 
+## The examples
+
+They are the crate's own first caller, and they have found real bugs in it
+(`pkex_add`'s trailing code, `dpp::Only`, the sign of `DppChirpRx::id`).
+Two rules follow.
+
+Reach for the library's own function before writing one: the `--hex` SSID
+flags go through `Ssid::from_config`, which already reads the three
+spellings the daemon writes, rather than decoding hex by hand.
+
+Reach for a dev-dependency before hand-rolling something with known
+failure modes. `clap`, `qrcode`, `getrandom` and `unicode-width` are
+there for that reason, and a dev-dependency changes nothing a consumer of
+the library builds - the four runtime dependencies are the whole of it.
+A PKEX code in particular comes from `getrandom` and not from the clock:
+the five guesses the responder allows are a budget against a code drawn
+evenly from a million, and a clock-derived one hands most of that away.
+
 ## Secrets
 
 A passphrase, a PSK and a DPP configuration all travel through this crate,

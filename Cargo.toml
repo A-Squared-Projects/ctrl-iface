@@ -31,6 +31,7 @@ async = ["dep:tokio"]
 
 [dev-dependencies]
 clap = { version = "4.5.61", features = ["derive", "env"] }
+getrandom = "0.3.4"
 qrcode = { version = "0.14.1", default-features = false }
 tokio = { version = "1", features = ["net", "time", "rt", "macros"] }
 unicode-width = "0.2.2"
