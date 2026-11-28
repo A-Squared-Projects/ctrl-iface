@@ -1832,6 +1832,18 @@ impl DppTxStatus<'_> {
 }
 
 listed! {
+    /// `CTRL-EVENT-CONNECTED`: the association completed, keys and all.
+    ///
+    /// The payload is prose, `- Connection to <bssid> completed [id=N
+    /// id_str=S]`, which the daemon also writes as `- connection to <bssid>
+    /// completed (auth) [...]` when an authentication-only association
+    /// finishes; the address is the fourth token in both, and the network id
+    /// is inside the bracket, which is not a pair this crate can read.
+    Connected("CTRL-EVENT-CONNECTED") {
+        /// The AP associated with.
+        bssid: text = 3,
+    }
+
     /// `CTRL-EVENT-NETWORK-ADDED`: a network was configured.
     NetworkAdded("CTRL-EVENT-NETWORK-ADDED") {
         /// The network id, as `LIST_NETWORKS` spells it.

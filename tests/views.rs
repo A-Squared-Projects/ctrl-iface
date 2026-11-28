@@ -307,3 +307,20 @@ fn a_chirp_from_a_stranger_is_minus_one_and_not_absent() {
         Event::parse("<3>DPP-CHIRP-RX id=-1 src=02:00:00:00:09:00 freq=2437 hash=ffff\n");
     assert_eq!(DppChirpRx::from_event(&stranger).unwrap().id(), Some(-1));
 }
+
+#[test]
+fn a_connection_names_the_ap_it_completed_to() {
+    // wpa_supplicant.c's wpa_supplicant_set_state(), and ctrl_iface.c's
+    // completion of an authentication-only association, which adds "(auth)"
+    // before the bracket - the address is the fourth token in both
+    for text in [
+        "<3>CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:0a:00 completed [id=2 id_str=]\n",
+        "<3>CTRL-EVENT-CONNECTED - connection to 02:00:00:00:0a:00 completed (auth) [id=2 id_str=]\n",
+        "<3>CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:0a:00 completed [id=0 id_str=home] ap_mld_addr=02:00:00:00:03:00\n",
+    ] {
+        let event = Event::parse(text);
+        assert_eq!(event.kind(), EventKind::CtrlEventConnected, "{text}");
+        let view = Connected::from_event(&event).unwrap();
+        assert_eq!(view.bssid(), Some("02:00:00:00:0a:00"), "{text}");
+    }
+}
