@@ -268,6 +268,28 @@ impl Transport {
             }
         }
     }
+
+    /// Receive one datagram if one is already waiting, without waiting.
+    ///
+    /// For a caller that waits on the descriptor itself: `poll(2)` has said
+    /// the socket is readable, or the caller is only checking. A read timeout
+    /// cannot say "do not wait" - `SO_RCVTIMEO` of zero means wait for ever -
+    /// so this switches the socket to non-blocking for the one receive.
+    pub fn try_receive(&self, buf: &mut Buf) -> Result<Option<usize>> {
+        self.socket.set_nonblocking(true)?;
+        let got = loop {
+            match self.socket.recv(buf.as_mut_slice()) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                other => break other,
+            }
+        };
+        self.socket.set_nonblocking(false)?;
+        match got {
+            Ok(len) => Ok(Some(len)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 impl AsFd for Transport {

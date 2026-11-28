@@ -294,6 +294,20 @@ impl Client {
             }
         }
     }
+
+    /// Receive one event if one is already waiting, discarding any stray
+    /// reply ahead of it, as [`Client::receive_event`] does.
+    fn try_receive_event(&mut self, buf: &mut Buf) -> Result<Option<usize>> {
+        loop {
+            let Some(len) = self.transport.try_receive(buf)? else {
+                return Ok(None);
+            };
+            if is_event(buf.finish(len)) {
+                return Ok(Some(len));
+            }
+            log::debug!("Discarding unsolicited reply");
+        }
+    }
 }
 
 impl AsFd for Client {
@@ -481,6 +495,20 @@ impl Attached {
     /// True if an event is already waiting.
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Take the next event if one is already here, without waiting: for a
+    /// caller that polls this connection's descriptor (see [`AsFd`]) beside
+    /// others, and takes the event once the descriptor is readable.
+    ///
+    /// [`Attached::next_event`] cannot serve it: its timeout is a deadline,
+    /// and a zero one has passed before anything is read.
+    pub fn try_next_event<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Event<'b>>> {
+        let len = match self.pending.pop_front() {
+            Some(raw) => Some(buf.fill(raw.as_bytes())),
+            None => self.client.try_receive_event(buf)?,
+        };
+        Ok(len.map(|len| Event::parse(buf.finish(len))))
     }
 
     /// Take the next event, or `None` if none arrived in time.

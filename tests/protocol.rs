@@ -454,3 +454,40 @@ fn a_name_the_list_has_never_heard_of_keeps_itself() {
     assert!(!event.is_known());
     assert_eq!(event.kind().as_str(), "CTRL-EVENT-FROM-THE-FUTURE");
 }
+
+/// A caller that waits on the descriptor itself - poll(2), with other
+/// descriptors beside it - takes an event once the socket is readable, and
+/// must never be held up when it is not.
+#[test]
+fn an_attached_client_can_take_an_event_without_waiting() {
+    let fake = FakeSupplicant::new("wlan0", replies(vec![("ATTACH", "OK\n")])).unwrap();
+    let mut buf = Buf::new();
+    let mut monitor = Client::builder()
+        .timeout(Duration::from_millis(500))
+        .open_path(fake.path())
+        .unwrap()
+        .attach(&mut buf)
+        .map_err(|failed| failed.source)
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    assert!(monitor.try_next_event(&mut buf).unwrap().is_none());
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "nothing waiting is answered at once, not after the timeout"
+    );
+
+    fake.send_event(
+        "<3>CTRL-EVENT-DISCONNECTED bssid=02:00:00:00:01:00 reason=3 locally_generated=1",
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    let event = monitor
+        .try_next_event(&mut buf)
+        .unwrap()
+        .expect("the event that arrived");
+    assert_eq!(event.kind(), ctrl_iface::EventKind::CtrlEventDisconnected);
+    assert!(
+        monitor.try_next_event(&mut buf).unwrap().is_none(),
+        "and only it"
+    );
+}
