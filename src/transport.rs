@@ -217,7 +217,7 @@ impl Transport {
             match self.socket.send(command.as_bytes()) {
                 Ok(_) => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(send_failed(error, &self.path)),
             }
         }
     }
@@ -347,6 +347,21 @@ pub(crate) fn connect(socket: &UnixDatagram, path: &Path) -> io::Result<()> {
         return socket.connect_addr(&address);
     }
     socket.connect(path)
+}
+
+/// What a failed send means: the daemon has gone, when the error is one a
+/// socket left connected to a dead daemon's address gives - `ENOTCONN` or
+/// `ECONNREFUSED` on Linux, `ECONNRESET` on the BSDs - and otherwise the
+/// error as it is.
+pub(crate) fn send_failed(error: io::Error, path: &Path) -> Error {
+    match error.kind() {
+        io::ErrorKind::NotConnected
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::ConnectionReset => Error::Gone {
+            path: path.to_owned(),
+        },
+        _ => error.into(),
+    }
 }
 
 #[cfg(test)]

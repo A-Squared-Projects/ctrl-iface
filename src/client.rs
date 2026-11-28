@@ -108,6 +108,8 @@ impl Builder {
         Ok(Client {
             transport: Transport::open(path, &self.client_dir, self.timeout)?,
             timeout: self.timeout,
+            client_dir: self.client_dir,
+            gone: false,
         })
     }
 }
@@ -123,6 +125,11 @@ impl Builder {
 pub struct Client {
     transport: Transport,
     timeout: Duration,
+    /// Where the transport binds its end, to open another when the daemon
+    /// has gone.
+    client_dir: PathBuf,
+    /// The daemon went: the next request opens a connection to its successor.
+    gone: bool,
 }
 
 impl Client {
@@ -233,6 +240,7 @@ impl Client {
             Ok(()) => Ok(Attached {
                 client: self,
                 pending: VecDeque::new(),
+                gone: false,
             }),
             Err(source) => Err(AttachError {
                 client: self,
@@ -252,7 +260,15 @@ impl Client {
         buf: &mut Buf,
         mut sink: Option<&mut VecDeque<String>>,
     ) -> Result<usize> {
-        self.transport.send(command)?;
+        if self.gone {
+            let path = self.transport.path().to_owned();
+            self.transport = Transport::open(&path, &self.client_dir, self.timeout)?;
+            self.gone = false;
+        }
+        if let Err(error) = self.transport.send(command) {
+            self.gone = matches!(error, Error::Gone { .. });
+            return Err(error);
+        }
         let deadline = Instant::now() + self.timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -439,6 +455,9 @@ impl std::error::Error for AttachError {
 pub struct Attached {
     client: Client,
     pending: VecDeque<String>,
+    /// The daemon went, and its successor has no ATTACH from this connection:
+    /// it is not reopened, and says so until the caller attaches again.
+    gone: bool,
 }
 
 impl Attached {
@@ -481,10 +500,37 @@ impl Attached {
     }
 
     /// Run one command, setting aside any event that arrives while waiting.
+    ///
+    /// A connection that only waits for events learns that its daemon has
+    /// gone only by sending something: a receive on the old socket is never
+    /// answered, but a send on it fails. So a monitor that must notice a
+    /// restart sends a `PING` now and then, and attaches again on
+    /// [`Error::Gone`].
     pub fn send<'b, C: Command>(&mut self, command: C, buf: &'b mut Buf) -> Result<C::Output<'b>> {
+        self.still_attached()?;
         let text = command.to_command();
-        let len = self.client.exchange(&text, buf, Some(&mut self.pending))?;
+        let len = match self.client.exchange(&text, buf, Some(&mut self.pending)) {
+            Ok(len) => len,
+            Err(error) => {
+                if matches!(error, Error::Gone { .. }) {
+                    // What was set aside came from the daemon that went
+                    self.gone = true;
+                    self.pending.clear();
+                }
+                return Err(error);
+            }
+        };
         command.parse(buf.finish(len).trim_end_matches('\n'))
+    }
+
+    /// `Gone`, once the daemon this connection attached to has gone.
+    fn still_attached(&self) -> Result<()> {
+        if self.gone {
+            return Err(Error::Gone {
+                path: self.client.path().to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Send a command and return its reply verbatim.
@@ -504,6 +550,7 @@ impl Attached {
     /// [`Attached::next_event`] cannot serve it: its timeout is a deadline,
     /// and a zero one has passed before anything is read.
     pub fn try_next_event<'b>(&mut self, buf: &'b mut Buf) -> Result<Option<Event<'b>>> {
+        self.still_attached()?;
         let len = match self.pending.pop_front() {
             Some(raw) => Some(buf.fill(raw.as_bytes())),
             None => self.client.try_receive_event(buf)?,
@@ -517,6 +564,7 @@ impl Attached {
         timeout: Duration,
         buf: &'b mut Buf,
     ) -> Result<Option<Event<'b>>> {
+        self.still_attached()?;
         // One length, whichever branch produced it, so only one borrow of buf
         // escapes this call
         let len = match self.pending.pop_front() {

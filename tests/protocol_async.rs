@@ -227,3 +227,49 @@ async fn a_cancelled_wait_loses_nothing() {
         .expect("the event that came after the cancelled wait");
     assert_eq!(event.name, "CTRL-EVENT-CONNECTED");
 }
+
+/// The same restart, driven by tokio: the first request says the daemon has
+/// gone, and the next reaches its successor.
+#[tokio::test]
+async fn a_request_after_a_restart_says_gone_then_reaches_the_new_daemon() {
+    let mut fake = FakeSupplicant::new("wlan0", replies(vec![("PING", "PONG\n")])).unwrap();
+    let (mut wpa, mut buf) = connect_async(&fake);
+    wpa.request("PING", &mut buf).await.unwrap();
+    fake.restart(replies(vec![("PING", "PONG\n")])).unwrap();
+    assert!(matches!(
+        wpa.request("PING", &mut buf).await,
+        Err(Error::Gone { .. })
+    ));
+    assert_eq!(
+        wpa.request("PING", &mut buf).await.unwrap().as_str(),
+        "PONG"
+    );
+    assert_eq!(fake.received(), ["PING"]);
+}
+
+/// And an attached one is not quietly reopened.
+#[tokio::test]
+async fn an_attached_async_connection_has_gone_for_good() {
+    let mut fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![("ATTACH", "OK\n"), ("PING", "PONG\n")]),
+    )
+    .unwrap();
+    let (wpa, mut buf) = connect_async(&fake);
+    let mut monitor = wpa.attach(&mut buf).await.map_err(|f| f.source).unwrap();
+    fake.restart(replies(vec![("PING", "PONG\n")])).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            monitor.request("PING", &mut buf).await.map(|_| ()),
+            Err(Error::Gone { .. })
+        ));
+    }
+    assert!(matches!(
+        monitor
+            .next_event(Duration::from_millis(10), &mut buf)
+            .await
+            .map(|_| ()),
+        Err(Error::Gone { .. })
+    ));
+    assert!(fake.received().is_empty());
+}

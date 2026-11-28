@@ -74,6 +74,24 @@ pub enum Error {
         source: io::Error,
     },
 
+    /// The daemon this connection was open to has gone: it restarted or
+    /// stopped. wpa_supplicant restarting under a supervisor binds a new
+    /// socket at the same path, and a connection opened before stays
+    /// connected to the old one, which nothing serves, so every send on it
+    /// fails - `ENOTCONN` or `ECONNREFUSED` on Linux, `ECONNRESET` on the
+    /// BSDs.
+    ///
+    /// The command never reached a daemon, and nothing is resent. A
+    /// [`Client`](crate::Client) opens a connection to the new daemon on its
+    /// next request. An [`Attached`](crate::Attached) one does not: the new
+    /// daemon has no `ATTACH` from it, so it answers `Gone` until the caller
+    /// attaches again.
+    #[error("{path}: the daemon has gone")]
+    Gone {
+        /// The control socket whose daemon went.
+        path: PathBuf,
+    },
+
     /// A send or receive failed once the connection was open.
     #[error(transparent)]
     Io(#[from] io::Error),

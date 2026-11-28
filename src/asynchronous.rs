@@ -34,6 +34,11 @@ pub struct AsyncClient {
     path: PathBuf,
     _address: crate::transport::ClientAddress,
     timeout: Duration,
+    /// Where the socket binds its end, to open another when the daemon has
+    /// gone.
+    client_dir: PathBuf,
+    /// The daemon went: the next request opens a connection to its successor.
+    gone: bool,
 }
 
 impl AsyncClient {
@@ -64,6 +69,8 @@ impl AsyncClient {
             path: path.to_owned(),
             _address: address,
             timeout,
+            client_dir: client_dir.to_owned(),
+            gone: false,
         })
     }
 
@@ -145,6 +152,7 @@ impl AsyncClient {
             Ok(()) => Ok(AsyncAttached {
                 client: self,
                 pending: VecDeque::new(),
+                gone: false,
             }),
             Err(source) => Err(AsyncAttachError {
                 client: self,
@@ -174,7 +182,14 @@ impl AsyncClient {
         buf: &mut Buf,
         mut sink: Option<&mut VecDeque<String>>,
     ) -> Result<usize> {
-        self.socket.send(command.as_bytes()).await?;
+        if self.gone {
+            *self = Self::from_parts(&self.path.clone(), &self.client_dir.clone(), self.timeout)?;
+        }
+        if let Err(error) = self.socket.send(command.as_bytes()).await {
+            let error = crate::transport::send_failed(error, &self.path);
+            self.gone = matches!(error, Error::Gone { .. });
+            return Err(error);
+        }
         let deadline = tokio::time::Instant::now() + self.timeout;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -294,6 +309,9 @@ impl std::error::Error for AsyncAttachError {
 pub struct AsyncAttached {
     client: AsyncClient,
     pending: VecDeque<String>,
+    /// The daemon went, and its successor has no ATTACH from this connection:
+    /// it is not reopened, and says so until the caller attaches again.
+    gone: bool,
 }
 
 impl AsyncAttached {
@@ -344,12 +362,35 @@ impl AsyncAttached {
         command: C,
         buf: &'b mut Buf,
     ) -> Result<C::Output<'b>> {
+        self.still_attached()?;
         let text = command.to_command();
-        let len = self
+        let len = match self
             .client
             .exchange(&text, buf, Some(&mut self.pending))
-            .await?;
+            .await
+        {
+            Ok(len) => len,
+            Err(error) => {
+                if matches!(error, Error::Gone { .. }) {
+                    // What was set aside came from the daemon that went
+                    self.gone = true;
+                    self.pending.clear();
+                }
+                return Err(error);
+            }
+        };
         command.parse(buf.finish(len).trim_end_matches('\n'))
+    }
+
+    /// `Gone`, once the daemon this connection attached to has gone - see
+    /// [`Attached::send`](crate::Attached::send) for how a monitor notices.
+    fn still_attached(&self) -> Result<()> {
+        if self.gone {
+            return Err(Error::Gone {
+                path: self.client.path().to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Send a command and return its reply verbatim.
@@ -372,6 +413,7 @@ impl AsyncAttached {
         timeout: Duration,
         buf: &'b mut Buf,
     ) -> Result<Option<Event<'b>>> {
+        self.still_attached()?;
         let len = match self.pending.pop_front() {
             Some(raw) => Some(buf.fill(raw.as_bytes())),
             None => self.client.receive_event(timeout, buf).await?,

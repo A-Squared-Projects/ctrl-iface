@@ -491,3 +491,67 @@ fn an_attached_client_can_take_an_event_without_waiting() {
         "and only it"
     );
 }
+
+/// wpa_supplicant restarting under a supervisor binds a new socket at the
+/// same path. A connection opened before stays connected to the old one,
+/// which nothing serves.
+#[test]
+fn the_first_request_after_a_restart_says_the_daemon_has_gone() {
+    let mut fake = FakeSupplicant::new("wlan0", replies(vec![("PING", "PONG\n")])).unwrap();
+    let (mut client, mut buf) = connect(&fake);
+    client.request("PING", &mut buf).unwrap();
+    fake.restart(replies(vec![("PING", "PONG\n")])).unwrap();
+    assert!(matches!(
+        client.request("PING", &mut buf),
+        Err(ctrl_iface::Error::Gone { .. })
+    ));
+}
+
+/// The next request opens a connection to the new daemon. Nothing is resent:
+/// the command never reached a daemon, and sending it again is the caller's
+/// decision.
+#[test]
+fn the_next_request_reaches_the_new_daemon() {
+    let mut fake = FakeSupplicant::new("wlan0", replies(vec![("PING", "PONG\n")])).unwrap();
+    let (mut client, mut buf) = connect(&fake);
+    client.request("PING", &mut buf).unwrap();
+    fake.restart(replies(vec![("PING", "PONG\n")])).unwrap();
+    assert!(client.request("PING", &mut buf).is_err());
+    assert_eq!(client.request("PING", &mut buf).unwrap().as_str(), "PONG");
+    assert_eq!(fake.received(), ["PING"]);
+}
+
+/// The new daemon has no ATTACH from an attached connection, so it is not
+/// quietly reopened: it says it has gone, every time, until the caller
+/// attaches again - including a caller only waiting for events, which would
+/// otherwise wait for ever.
+#[test]
+fn an_attached_connection_has_gone_for_good() {
+    let mut fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![("ATTACH", "OK\n"), ("PING", "PONG\n")]),
+    )
+    .unwrap();
+    let mut buf = Buf::new();
+    let mut monitor = Client::builder()
+        .timeout(Duration::from_millis(500))
+        .open_path(fake.path())
+        .unwrap()
+        .attach(&mut buf)
+        .map_err(|failed| failed.source)
+        .unwrap();
+    fake.restart(replies(vec![("PING", "PONG\n")])).unwrap();
+    let gone = |r: &ctrl_iface::Result<_>| matches!(r, Err(ctrl_iface::Error::Gone { .. }));
+    assert!(gone(&monitor.request("PING", &mut buf).map(|_| ())));
+    assert!(
+        gone(&monitor.request("PING", &mut buf).map(|_| ())),
+        "not reopened"
+    );
+    assert!(gone(&monitor.try_next_event(&mut buf).map(|_| ())));
+    assert!(gone(
+        &monitor
+            .next_event(Duration::from_millis(10), &mut buf)
+            .map(|_| ())
+    ));
+    assert!(fake.received().is_empty(), "nothing reached the new daemon");
+}

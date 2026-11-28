@@ -101,6 +101,29 @@ impl FakeSupplicant {
         self.shared.lock().unwrap().received.clone()
     }
 
+    /// Restart, as wpa_supplicant does under a supervisor: the old socket goes
+    /// and a new one is bound at the same path, which knows nothing of any
+    /// client the old one had - its ATTACH included.
+    #[allow(dead_code)]
+    pub fn restart(&mut self, replies: HashMap<String, Answer>) -> io::Result<()> {
+        let (dead, _) = mpsc::channel();
+        let _ = std::mem::replace(&mut self.events, dead);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        std::fs::remove_file(&self.path)?;
+        let socket = UnixDatagram::bind(&self.path)?;
+        socket.set_read_timeout(Some(Duration::from_millis(50)))?;
+        self.shared = Arc::new(Mutex::new(Shared::default()));
+        let (events, inbox) = mpsc::channel();
+        self.events = events;
+        self.thread = Some(std::thread::spawn({
+            let shared = Arc::clone(&self.shared);
+            move || serve(socket, replies, shared, inbox)
+        }));
+        Ok(())
+    }
+
     /// Push an unsolicited event at the last client seen.
     pub fn send_event(&self, message: &str) {
         self.events
