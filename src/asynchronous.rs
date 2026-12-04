@@ -34,11 +34,14 @@ pub struct AsyncClient {
     path: PathBuf,
     _address: crate::transport::ClientAddress,
     timeout: Duration,
-    /// Where the socket binds its end, to open another when the daemon has
-    /// gone.
+    /// Where the socket binds its end, to open another.
     client_dir: PathBuf,
-    /// The daemon went: the next request opens a connection to its successor.
-    gone: bool,
+    /// The next request opens another connection, as
+    /// [`Client`](crate::Client)'s does - here for a cancelled request too.
+    reopen: bool,
+    /// How many times it has been reopened, for an attached connection to
+    /// know that its ATTACH went with the old one.
+    reopened: u64,
 }
 
 impl AsyncClient {
@@ -70,7 +73,8 @@ impl AsyncClient {
             _address: address,
             timeout,
             client_dir: client_dir.to_owned(),
-            gone: false,
+            reopen: false,
+            reopened: 0,
         })
     }
 
@@ -150,9 +154,9 @@ impl AsyncClient {
     ) -> std::result::Result<AsyncAttached, AsyncAttachError> {
         match self.command("ATTACH", buf).await {
             Ok(()) => Ok(AsyncAttached {
+                reopened: self.reopened,
                 client: self,
                 pending: VecDeque::new(),
-                gone: false,
             }),
             Err(source) => Err(AsyncAttachError {
                 client: self,
@@ -165,7 +169,8 @@ impl AsyncClient {
     ///
     /// Cancel-safe: a datagram is delivered whole or not at all, so dropping
     /// this future cannot leave half a message behind. `send` followed by this
-    /// is not - the command has gone out, and cancelling loses only the reply.
+    /// is not: the command has gone out, so the next request opens another
+    /// connection, where the reply to this one cannot be taken for its own.
     async fn receive(&mut self, buf: &mut Buf, timeout: Duration, command: &str) -> Result<usize> {
         match tokio::time::timeout(timeout, self.socket.recv(buf.as_mut_slice())).await {
             Ok(Ok(len)) => Ok(len),
@@ -182,13 +187,15 @@ impl AsyncClient {
         buf: &mut Buf,
         mut sink: Option<&mut VecDeque<String>>,
     ) -> Result<usize> {
-        if self.gone {
+        if self.reopen {
+            let reopened = self.reopened + 1;
             *self = Self::from_parts(&self.path.clone(), &self.client_dir.clone(), self.timeout)?;
+            self.reopened = reopened;
         }
+        // Set before the first await, so a cancelled request leaves it set
+        self.reopen = true;
         if let Err(error) = self.socket.send(command.as_bytes()).await {
-            let error = crate::transport::send_failed(error, &self.path);
-            self.gone = matches!(error, Error::Gone { .. });
-            return Err(error);
+            return Err(crate::transport::send_failed(error, &self.path));
         }
         let deadline = tokio::time::Instant::now() + self.timeout;
         loop {
@@ -196,6 +203,7 @@ impl AsyncClient {
             let len = self.receive(buf, remaining, command).await?;
             let text = buf.finish(len);
             if !is_event(text) {
+                self.reopen = false;
                 return Ok(len);
             }
             match sink.as_deref_mut() {
@@ -309,9 +317,9 @@ impl std::error::Error for AsyncAttachError {
 pub struct AsyncAttached {
     client: AsyncClient,
     pending: VecDeque<String>,
-    /// The daemon went, and its successor has no ATTACH from this connection:
-    /// it is not reopened, and says so until the caller attaches again.
-    gone: bool,
+    /// The client's count when it attached, as
+    /// [`Attached`](crate::Attached) keeps.
+    reopened: u64,
 }
 
 impl AsyncAttached {
@@ -371,11 +379,8 @@ impl AsyncAttached {
         {
             Ok(len) => len,
             Err(error) => {
-                if matches!(error, Error::Gone { .. }) {
-                    // What was set aside came from the daemon that went
-                    self.gone = true;
-                    self.pending.clear();
-                }
+                // What was set aside came over the connection that went
+                self.pending.clear();
                 return Err(error);
             }
         };
@@ -385,7 +390,7 @@ impl AsyncAttached {
     /// `Gone`, once the daemon this connection attached to has gone - see
     /// [`Attached::send`](crate::Attached::send) for how a monitor notices.
     fn still_attached(&self) -> Result<()> {
-        if self.gone {
+        if self.client.reopen || self.client.reopened != self.reopened {
             return Err(Error::Gone {
                 path: self.client.path().to_owned(),
             });

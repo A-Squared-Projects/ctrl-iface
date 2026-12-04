@@ -109,7 +109,8 @@ impl Builder {
             transport: Transport::open(path, &self.client_dir, self.timeout)?,
             timeout: self.timeout,
             client_dir: self.client_dir,
-            gone: false,
+            reopen: false,
+            reopened: 0,
         })
     }
 }
@@ -125,11 +126,16 @@ impl Builder {
 pub struct Client {
     transport: Transport,
     timeout: Duration,
-    /// Where the transport binds its end, to open another when the daemon
-    /// has gone.
+    /// Where the transport binds its end, to open another.
     client_dir: PathBuf,
-    /// The daemon went: the next request opens a connection to its successor.
-    gone: bool,
+    /// The next request opens another connection. Set while a command waits
+    /// for its reply, and left set by anything that ends the wait without
+    /// one: nothing in a reply says which command it answers, so one that
+    /// comes late would be taken for the next command's.
+    reopen: bool,
+    /// How many times it has been reopened, for an attached connection to
+    /// know that its ATTACH went with the old one.
+    reopened: u64,
 }
 
 impl Client {
@@ -238,9 +244,9 @@ impl Client {
     pub fn attach(mut self, buf: &mut Buf) -> std::result::Result<Attached, AttachError> {
         match self.command("ATTACH", buf) {
             Ok(()) => Ok(Attached {
+                reopened: self.reopened,
                 client: self,
                 pending: VecDeque::new(),
-                gone: false,
             }),
             Err(source) => Err(AttachError {
                 client: self,
@@ -260,21 +266,20 @@ impl Client {
         buf: &mut Buf,
         mut sink: Option<&mut VecDeque<String>>,
     ) -> Result<usize> {
-        if self.gone {
+        if self.reopen {
             let path = self.transport.path().to_owned();
             self.transport = Transport::open(&path, &self.client_dir, self.timeout)?;
-            self.gone = false;
+            self.reopened += 1;
         }
-        if let Err(error) = self.transport.send(command) {
-            self.gone = matches!(error, Error::Gone { .. });
-            return Err(error);
-        }
+        self.reopen = true;
+        self.transport.send(command)?;
         let deadline = Instant::now() + self.timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let len = self.transport.receive(buf, Some(remaining), command)?;
             let text = buf.finish(len);
             if !is_event(text) {
+                self.reopen = false;
                 return Ok(len);
             }
             match sink.as_deref_mut() {
@@ -455,9 +460,9 @@ impl std::error::Error for AttachError {
 pub struct Attached {
     client: Client,
     pending: VecDeque<String>,
-    /// The daemon went, and its successor has no ATTACH from this connection:
-    /// it is not reopened, and says so until the caller attaches again.
-    gone: bool,
+    /// The client's count when it attached. A connection opened since has no
+    /// ATTACH, so this says it has gone until the caller attaches again.
+    reopened: u64,
 }
 
 impl Attached {
@@ -512,11 +517,8 @@ impl Attached {
         let len = match self.client.exchange(&text, buf, Some(&mut self.pending)) {
             Ok(len) => len,
             Err(error) => {
-                if matches!(error, Error::Gone { .. }) {
-                    // What was set aside came from the daemon that went
-                    self.gone = true;
-                    self.pending.clear();
-                }
+                // What was set aside came over the connection that went
+                self.pending.clear();
                 return Err(error);
             }
         };
@@ -525,7 +527,7 @@ impl Attached {
 
     /// `Gone`, once the daemon this connection attached to has gone.
     fn still_attached(&self) -> Result<()> {
-        if self.gone {
+        if self.client.reopen || self.client.reopened != self.reopened {
             return Err(Error::Gone {
                 path: self.client.path().to_owned(),
             });

@@ -273,3 +273,28 @@ async fn an_attached_async_connection_has_gone_for_good() {
     ));
     assert!(fake.received().is_empty());
 }
+
+/// A reply that comes after its request timed out, or was cancelled, must not
+/// be taken for the next request's.
+#[tokio::test]
+async fn a_late_reply_is_not_taken_for_the_next_one() {
+    for wait in [Duration::from_millis(50), Duration::from_secs(5)] {
+        let fake = FakeSupplicant::new(
+            "wlan0",
+            replies(vec![("STATUS", silence()), ("PING", "PONG\n".into())]),
+        )
+        .unwrap();
+        let (mut wpa, mut buf) = connect_async(&fake);
+        // Cancelled at 50 ms, or left to time out
+        let asked = tokio::time::timeout(wait, wpa.request("STATUS", &mut buf)).await;
+        assert!(!matches!(asked, Ok(Ok(_))));
+        fake.send_event("wpa_state=COMPLETED\n");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for _ in 0..2 {
+            assert_eq!(
+                wpa.request("PING", &mut buf).await.unwrap().as_str(),
+                "PONG"
+            );
+        }
+    }
+}

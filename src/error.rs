@@ -85,8 +85,9 @@ pub enum Error {
     /// [`Client`](crate::Client) opens a connection to the new daemon on its
     /// next request. An [`Attached`](crate::Attached) one does not: the new
     /// daemon has no `ATTACH` from it, so it answers `Gone` until the caller
-    /// attaches again.
-    #[error("{path}: the daemon has gone")]
+    /// attaches again. It answers the same once a request on it has gone
+    /// unanswered, as [`Timeout`](Error::Timeout) explains.
+    #[error("{path}: the connection has gone")]
     Gone {
         /// The control socket whose daemon went.
         path: PathBuf,
@@ -101,6 +102,12 @@ pub enum Error {
     /// The request may still have been acted on: the control interface gives
     /// no way to know, so retrying is the caller's decision rather than this
     /// crate's.
+    ///
+    /// Nothing in a reply says which command it answers, so one that comes
+    /// late would be taken for the next command's. The next request on a
+    /// [`Client`](crate::Client) therefore opens another connection. An
+    /// [`Attached`](crate::Attached) one answers [`Gone`](Error::Gone) until
+    /// the caller attaches again.
     #[error("no reply to {command:?}")]
     Timeout {
         /// The command that went unanswered.

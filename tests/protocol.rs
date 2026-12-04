@@ -555,3 +555,53 @@ fn an_attached_connection_has_gone_for_good() {
     ));
     assert!(fake.received().is_empty(), "nothing reached the new daemon");
 }
+
+/// Nothing in a reply says which command it answers, so one that comes after
+/// its request gave up must not be taken for the next request's.
+#[test]
+fn a_late_reply_is_not_taken_for_the_next_one() {
+    let fake = FakeSupplicant::new(
+        "wlan0",
+        replies(vec![("STATUS", silence()), ("PING", "PONG\n".into())]),
+    )
+    .unwrap();
+    let (mut client, mut buf) = connect(&fake);
+    assert!(client.request("STATUS", &mut buf).is_err());
+    // STATUS's reply, to the address that asked
+    fake.send_event("wpa_state=COMPLETED\n");
+    std::thread::sleep(Duration::from_millis(200));
+    for _ in 0..2 {
+        assert_eq!(client.request("PING", &mut buf).unwrap().as_str(), "PONG");
+    }
+}
+
+/// The daemon sends events to the address that attached, so a connection
+/// opened after a timeout would wait for them for ever. It says so instead,
+/// also when the timeout came through the client it lends out.
+#[test]
+fn an_attached_connection_has_gone_after_a_timeout() {
+    for lent in [false, true] {
+        let fake = FakeSupplicant::new(
+            "wlan0",
+            replies(vec![
+                ("ATTACH", "OK\n".into()),
+                ("STATUS", silence()),
+                ("PING", "PONG\n".into()),
+            ]),
+        )
+        .unwrap();
+        let (client, mut buf) = connect(&fake);
+        let mut monitor = client.attach(&mut buf).map_err(|f| f.source).unwrap();
+        if lent {
+            assert!(monitor.client().request("STATUS", &mut buf).is_err());
+            // This one reopens the connection, without its ATTACH
+            monitor.client().request("PING", &mut buf).unwrap();
+        } else {
+            assert!(monitor.request("STATUS", &mut buf).is_err());
+        }
+        assert!(matches!(
+            monitor.try_next_event(&mut buf).map(|_| ()),
+            Err(ctrl_iface::Error::Gone { .. })
+        ));
+    }
+}
